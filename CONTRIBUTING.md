@@ -23,8 +23,8 @@ cargo test --target wasm32-unknown-unknown --test web --test web_worker
 
 To select a browser explicitly, prefix the test command with
 `GECKODRIVER="$(command -v geckodriver)"` or `CHROMEDRIVER="$(command -v chromedriver)"`.
-The browser tests check alpha readback, damage clipping and buffer history.
-The worker test presents and reads back an `OffscreenCanvas` without a document.
+The browser tests check alpha modes, readback and its errors, damage clipping and buffer history.
+The worker tests do the same for an `OffscreenCanvas` without a document, except damage clipping.
 
 With atomics, a program's memory can be shared between threads, and a canvas doesn't
 take pixels from shared memory. To test that path, keep the test runner set and link

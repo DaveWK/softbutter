@@ -1,34 +1,28 @@
 //! Canvas integration tests. The worker runs in a separate test binary.
 #![cfg(target_arch = "wasm32")]
 
-use std::{num::NonZeroU32, ptr::NonNull};
+use std::num::NonZeroU32;
 
-use raw_window_handle::{DisplayHandle, WebCanvasWindowHandle, WindowHandle};
-use softbutter::{AlphaMode, Context, Pixel, Rect, Surface};
-use wasm_bindgen::{JsCast, JsValue};
+use raw_window_handle::WebCanvasWindowHandle;
+use softbutter::{AlphaMode, Pixel, Rect};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+
+mod web_common;
+use web_common::{n, TestCanvas, WebSurface};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
-fn n(value: u32) -> NonZeroU32 {
-    NonZeroU32::new(value).unwrap()
+fn canvas() -> TestCanvas {
+    let document = web_sys::window().unwrap().document().unwrap();
+    TestCanvas {
+        value: document.create_element("canvas").unwrap().into(),
+        handle: |canvas| WebCanvasWindowHandle::new(canvas).into(),
+    }
 }
 
-fn with_canvas(test: impl FnOnce(&mut Surface<DisplayHandle<'static>, WindowHandle<'_>>)) {
-    let canvas: web_sys::HtmlCanvasElement = web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .create_element("canvas")
-        .unwrap()
-        .dyn_into()
-        .unwrap();
-    let value: &JsValue = canvas.as_ref();
-    let handle = WebCanvasWindowHandle::new(NonNull::from(value).cast());
-    // SAFETY: The canvas and its JsValue outlive the borrowed handle and surface.
-    let window = unsafe { WindowHandle::borrow_raw(handle.into()) };
-    let context = Context::new(DisplayHandle::web()).unwrap();
-    let mut surface = Surface::new(&context, window).unwrap();
+fn with_canvas(test: impl FnOnce(&mut WebSurface<'_>)) {
+    let canvas = canvas();
+    let mut surface = canvas.surface().unwrap();
     surface
         .configure(n(3), n(2), AlphaMode::Postmultiplied)
         .unwrap();
@@ -117,10 +111,55 @@ fn abandoning_a_frame_and_resizing_invalidate_history() {
     });
 }
 
+#[wasm_bindgen_test]
+fn opaque_surface() {
+    web_common::opaque_surface(canvas());
+}
+
+#[wasm_bindgen_test]
+fn transparent_surface() {
+    web_common::transparent_surface(canvas());
+}
+
+#[wasm_bindgen_test]
+fn existing_context() {
+    web_common::existing_context(canvas);
+}
+
+#[wasm_bindgen_test]
+fn other_context_type() {
+    web_common::other_context_type(canvas());
+}
+
+#[wasm_bindgen_test]
+fn canvas_controlled_by_offscreen_canvas() {
+    let canvas = canvas();
+    canvas.js("canvas.transferControlToOffscreen()");
+    let error = web_common::setup_error(&canvas);
+    assert!(error.contains("already controlled"), "{error}");
+}
+
+#[wasm_bindgen_test]
+fn fetch_errors() {
+    web_common::fetch_errors(canvas());
+}
+
+#[wasm_bindgen_test]
+fn fetch_after_the_page_resized_the_canvas() {
+    web_common::fetch_after_the_page_resized_the_canvas(canvas());
+}
+
+#[wasm_bindgen_test]
+fn fetch_wide_canvas() {
+    web_common::fetch_wide_canvas(canvas());
+}
+
 /// The upload from shared memory is only tested if the memory really is shared.
 #[cfg(target_feature = "atomics")]
 #[wasm_bindgen_test]
 fn memory_is_shared() {
+    use wasm_bindgen::JsCast;
+
     let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
     assert!(memory
         .buffer()
