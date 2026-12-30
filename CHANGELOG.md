@@ -6,7 +6,13 @@ This is the first version of Softbutter, a fork of softbuffer. The versions up t
 - Bump MSRV to Rust 1.88. It no longer follows Debian.
 - Update to `windows-sys` 0.101, `x11rb` 0.14, `drm` 0.15 and `libredox` 0.2.
 - On macOS, tag the buffer as sRGB instead of device RGB, so colours are matched to the display instead of being oversaturated on wide-gamut screens.
-- Added `AlphaMode` to allow configuring transparency and zero-copy on Web. Set it with `Surface::configure`.
+- Added `AlphaMode` for configuring transparency with `Surface::configure`. WebAssembly with atomics needs a staging copy.
+- Skip row padding in `pixels_iter` and invalidate buffer history after abandoned frames, failed presentation or alpha mode changes.
+- Flush X11 frames, bound wire requests and fix wide allocations and per-frame SHM tracking.
+- Honor the KMS pitch and release old framebuffers after scanout changes. The legacy KMS path supports opaque and ignored alpha.
+- Avoid posting abandoned frames on Android and preserve canvas alpha on Web.
+- Restore selected GDI objects on resize and report drawing failures.
+- Return errors on shared memory failures and when all Apple buffers are busy.
 - Added `Surface::supports_alpha_mode` for querying supported alpha modes.
 - Added `PixelFormat` enum.
 - Added `Buffer::pixels()` for accessing the buffer's pixel data.

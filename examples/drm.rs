@@ -13,7 +13,7 @@ mod util;
     ))
 ))]
 mod imple {
-    use drm::control::{connector, Device as CtrlDevice, Event, ModeTypeFlags, PlaneType};
+    use drm::control::{connector, Device as CtrlDevice, Event, PlaneType};
     use drm::Device;
 
     use raw_window_handle::{DisplayHandle, DrmDisplayHandle, DrmWindowHandle, WindowHandle};
@@ -39,74 +39,48 @@ mod imple {
         // Get the DRM handles.
         let handles = device.resource_handles()?;
 
-        // Get the list of connectors and CRTCs.
-        let connectors = handles
+        // This example flips an existing scanout. It does not set a mode.
+        device.set_client_capability(drm::ClientCapability::UniversalPlanes, true)?;
+        let planes = device.plane_handles()?;
+        let (crtc, mode, plane) = handles
             .connectors()
             .iter()
-            .map(|&con| device.get_connector(con, true))
-            .collect::<Result<Vec<_>, _>>()?;
-        let crtcs = handles
-            .crtcs()
-            .iter()
-            .map(|&crtc| device.get_crtc(crtc))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        // Find a connected crtc.
-        let con = connectors
-            .iter()
-            .find(|con| con.state() == connector::State::Connected)
-            .ok_or("No connected connectors")?;
-
-        // Get the first CRTC.
-        let crtc = crtcs.first().ok_or("No CRTCs")?;
-
-        // Find a mode to use.
-        let mode = con
-            .modes()
-            .iter()
-            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| con.modes().first())
-            .ok_or("No modes")?;
-
-        // Look for a primary plane compatible with our CRTC.
-        let planes = device.plane_handles()?;
-        let planes = planes
-            .iter()
-            .filter(|&&plane| {
-                device.get_plane(plane).is_ok_and(|plane| {
-                    let crtcs = handles.filter_crtcs(plane.possible_crtcs());
-                    crtcs.contains(&crtc.handle())
-                })
-            })
-            .collect::<Vec<_>>();
-
-        // Find the first primary plane or take the first one period.
-        let plane = planes
-            .iter()
-            .find(|&&&plane| {
-                if let Ok(props) = device.get_properties(plane) {
-                    let (ids, vals) = props.as_props_and_values();
-                    for (&id, &val) in ids.iter().zip(vals.iter()) {
-                        if let Ok(info) = device.get_property(id) {
-                            if info.name().to_str() == Ok("type") {
-                                return val == PlaneType::Primary as u32 as u64;
-                            }
-                        }
-                    }
+            .find_map(|&handle| {
+                let output = device.get_connector(handle, false).ok()?;
+                if output.state() != connector::State::Connected {
+                    return None;
                 }
-
-                false
+                let encoder = device.get_encoder(output.current_encoder()?).ok()?;
+                let crtc = device.get_crtc(encoder.crtc()?).ok()?;
+                let mode = crtc.mode()?;
+                let plane = planes.iter().copied().find(|&plane| {
+                    if !device
+                        .get_plane(plane)
+                        .is_ok_and(|p| p.crtc() == Some(crtc.handle()))
+                    {
+                        return false;
+                    }
+                    device.get_properties(plane).is_ok_and(|props| {
+                        let (ids, values) = props.as_props_and_values();
+                        ids.iter().zip(values).any(|(&id, &value)| {
+                            value == PlaneType::Primary as u64
+                                && device
+                                    .get_property(id)
+                                    .is_ok_and(|prop| prop.name().to_bytes() == b"type")
+                        })
+                    })
+                })?;
+                Some((crtc, mode, plane))
             })
-            .or(planes.first())
-            .ok_or("No planes")?;
+            .ok_or("No active output with a primary plane")?;
 
         // Create the surface on top of this plane.
-        // Note: This requires root on DRM/KMS.
+        // Note: This requires DRM master on DRM/KMS.
         let mut surface = unsafe {
             Surface::new(
                 &context,
                 WindowHandle::borrow_raw({
-                    let handle = DrmWindowHandle::new((**plane).into());
+                    let handle = DrmWindowHandle::new(plane.into());
                     handle.into()
                 }),
             )
@@ -132,28 +106,19 @@ mod imple {
             buffer.present()?;
 
             // Wait for the page flip to happen.
-            rustix::event::poll(
-                &mut [rustix::event::PollFd::new(
-                    &device,
-                    rustix::event::PollFlags::IN,
-                )],
-                None,
-            )?;
+            loop {
+                rustix::event::poll(
+                    &mut [rustix::event::PollFd::new(
+                        &device,
+                        rustix::event::PollFlags::IN,
+                    )],
+                    None,
+                )?;
 
-            // Receive the events.
-            let events = device.receive_events()?;
-            tracing::info!("Got some events...");
-            for event in events {
-                match event {
-                    Event::PageFlip(_) => {
-                        tracing::info!("Page flip event.");
-                    }
-                    Event::Vblank(_) => {
-                        tracing::info!("Vblank event.");
-                    }
-                    _ => {
-                        tracing::info!("Unknown event.");
-                    }
+                if device.receive_events()?.any(
+                    |event| matches!(event, Event::PageFlip(flip) if flip.crtc == crtc.handle()),
+                ) {
+                    break;
                 }
             }
         }

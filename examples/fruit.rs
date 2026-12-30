@@ -14,6 +14,12 @@ fn main() {
     let fruit = image::load_from_memory(include_bytes!("fruit.jpg")).unwrap();
     let (width, height) = (fruit.width(), fruit.height());
 
+    let pixels: Vec<_> = fruit
+        .pixels()
+        .map(|(_, _, p)| Pixel::new_rgb(p[0], p[1], p[2]))
+        .collect();
+    drop(fruit);
+
     let event_loop = EventLoop::new().unwrap();
     let context = Context::new(event_loop.owned_display_handle()).unwrap();
 
@@ -52,12 +58,9 @@ fn main() {
                 };
 
                 let mut buffer = surface.next_buffer().unwrap();
-                let stride = buffer.byte_stride().get() / 4;
-                for (x, y, pixel) in fruit.pixels() {
-                    let pixel = Pixel::new_rgb(pixel.0[0], pixel.0[1], pixel.0[2]);
-                    buffer.pixels()[(y * stride + x) as usize] = pixel;
+                for (row, src) in buffer.pixel_rows().zip(pixels.chunks_exact(width as usize)) {
+                    row[..src.len()].copy_from_slice(src);
                 }
-
                 buffer.present().unwrap();
             }
             WindowEvent::CloseRequested

@@ -20,7 +20,8 @@ fallback rendering path when a GPU isn't available. Softbutter allows you to do 
 To use Softbutter, first create a window using `winit`, `sdl3`, or any other crate that provides a
 [`raw_window_handle::HasWindowHandle`].
 
-Next, you create a [`Context`] and [`Surface`] from that window, and can now call
+Create a [`Context`] and [`Surface`], then call `Surface::resize` or `Surface::configure`
+with the nonzero physical size of the window. Repeat when the size changes. Call
 [`Surface::next_buffer()`] to get a [`Buffer`] that you can draw into. Once you're done drawing, call
 [`Buffer::present()`] to show the buffer on the window.
 
@@ -65,9 +66,9 @@ The commits keep their authors.
 
 Softbutter supports many platforms, some to a higher degree than others. This is codified with a "tier" system. Tier 1 platforms can be thought of as "tested and guaranteed to work", tier 2 as "will likely work", and tier 3 as "builds in CI".
 
-The tiers are softbuffer's. Softbutter was tested in windows on Wayland, X11 and Windows. **On macOS and
-the web it compiles, but nobody has run it yet.** On iOS, Android, Redox, FreeBSD and DRM/KMS it is
-untested, and the first four haven't even been compiled.
+The tiers are softbuffer's. Softbutter has been exercised in windows on Wayland, X11 and Windows.
+The review also checked compilation for macOS, WebAssembly, iOS, Android, Redox, FreeBSD,
+NetBSD and DRM/KMS. Those checks do not establish runtime support.
 
 The current status is as follows (based on the list of platforms exposed by [`raw-window-handle`](https://crates.io/crates/raw-window-handle)):
 
@@ -100,7 +101,7 @@ use std::rc::Rc;
 
 use softbutter::{Context, Pixel, Surface};
 use winit::application::ApplicationHandler;
-use winit::event::{StartCause, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, OwnedDisplayHandle};
 use winit::window::{Window, WindowId};
 
@@ -109,7 +110,8 @@ fn main() {
     let context = Context::new(event_loop.owned_display_handle()).unwrap();
     let mut app = App {
         context,
-        state: AppState::Initial,
+        window: None,
+        surface: None,
     };
     event_loop.run_app(&mut app).unwrap();
 }
@@ -117,61 +119,21 @@ fn main() {
 #[derive(Debug)]
 struct App {
     context: Context<OwnedDisplayHandle>,
-    state: AppState,
-}
-
-#[derive(Debug)]
-enum AppState {
-    Initial,
-    Suspended {
-        window: Rc<Window>,
-    },
-    Running {
-        surface: Surface<OwnedDisplayHandle, Rc<Window>>,
-    },
+    window: Option<Rc<Window>>,
+    surface: Option<Surface<OwnedDisplayHandle, Rc<Window>>>,
 }
 
 impl ApplicationHandler for App {
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
-        if let StartCause::Init = cause {
-            // Create window on startup.
-            let window_attrs = Window::default_attributes();
-            let window = event_loop
-                .create_window(window_attrs)
-                .expect("failed creating window");
-            self.state = AppState::Suspended {
-                window: Rc::new(window),
-            };
-        }
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let window = self.window.get_or_insert_with(|| {
+            Rc::new(event_loop.create_window(Window::default_attributes()).unwrap())
+        });
+        self.surface.get_or_insert_with(|| Surface::new(&self.context, window.clone()).unwrap());
+        window.request_redraw();
     }
 
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
-        // Create or re-create the surface.
-        let AppState::Suspended { window } = &mut self.state else {
-            unreachable!("got resumed event while not suspended");
-        };
-        let mut surface =
-            Surface::new(&self.context, window.clone()).expect("failed creating surface");
-
-        // TODO: https://github.com/rust-windowing/softbuffer/issues/106
-        let size = window.inner_size();
-        if let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        {
-            // Resize surface
-            surface.resize(width, height).unwrap();
-        }
-
-        self.state = AppState::Running { surface };
-    }
-
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        // Drop the surface.
-        let AppState::Running { surface } = &mut self.state else {
-            unreachable!("got resumed event while not running");
-        };
-        let window = surface.window().clone();
-        self.state = AppState::Suspended { window };
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.surface = None;
     }
 
     fn window_event(
@@ -180,34 +142,29 @@ impl ApplicationHandler for App {
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        let AppState::Running { surface } = &mut self.state else {
-            unreachable!("got window event while suspended");
-        };
-
-        if surface.window().id() != window_id {
+        let Some(window) = &self.window else { return };
+        if window.id() != window_id {
             return;
         }
 
         match event {
-            WindowEvent::Resized(size) => {
-                if let (Some(width), Some(height)) =
-                    (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-                {
-                    // Resize surface
-                    surface.resize(width, height).unwrap();
-                }
-            }
+            WindowEvent::Resized(_) => window.request_redraw(),
             WindowEvent::RedrawRequested => {
-                // Get the next buffer.
+                let Some(surface) = &mut self.surface else { return };
+                let size = window.inner_size();
+                let (Some(width), Some(height)) =
+                    (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+                else {
+                    return;
+                };
+                surface.resize(width, height).unwrap();
                 let mut buffer = surface.next_buffer().unwrap();
 
-                // Render into the buffer.
-                for (x, y, pixel) in buffer.pixels_iter() {
-                    let red = (x % 255) as u8;
-                    let green = (y % 255) as u8;
-                    let blue = ((x * y) % 255) as u8;
-
-                    *pixel = Pixel::new_rgb(red, green, blue);
+                // Only the first width pixels in each row are visible.
+                for (y, row) in buffer.pixel_rows().enumerate() {
+                    for (x, pixel) in row[..width.get() as usize].iter_mut().enumerate() {
+                        *pixel = Pixel::new_rgb(x as u8, y as u8, (x ^ y) as u8);
+                    }
                 }
 
                 // Send the buffer to the compositor.

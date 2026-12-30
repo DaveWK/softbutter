@@ -1,8 +1,7 @@
-#[cfg(not(target_family = "wasm"))]
-use rayon::prelude::*;
 use softbutter::{Context, Pixel};
-use std::f64::consts::PI;
+use std::f64::consts::TAU;
 use std::num::NonZeroU32;
+use std::time::Duration;
 use web_time::Instant;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -22,18 +21,12 @@ fn main() {
         |event_loop| {
             let window = util::make_window(event_loop, |w| w);
 
-            let old_size = (0, 0);
-            let frames = pre_render_frames(0, 0, 0);
-
-            (window, old_size, frames)
+            (window, Instant::now(), Vec::new())
         },
-        move |_elwft, (window, _old_size, _frames)| util::make_surface(&context, window),
+        move |_elwft, (window, _, _)| util::make_surface(&context, window),
     )
     .with_event_handler(move |state, surface, window_id, event, elwt| {
-        let (window, old_size, frames) = state;
-
-        elwt.set_control_flow(ControlFlow::Poll);
-
+        let (window, _, columns) = state;
         if window_id != window.id() {
             return;
         }
@@ -57,19 +50,22 @@ fn main() {
                     return;
                 };
 
-                let elapsed = start.elapsed().as_secs_f64() % 1.0;
-
+                let phase = start.elapsed().as_secs_f64().fract() * TAU;
                 let mut buffer = surface.next_buffer().unwrap();
-
-                let size = (buffer.width().get(), buffer.height().get());
-                if size != *old_size {
-                    *old_size = size;
-                    *frames = pre_render_frames(buffer.byte_stride().get() / 4, size.0, size.1);
+                let width = buffer.width().get();
+                let height = buffer.height().get();
+                let channel = |v: f64| ((v * 0.5 + 0.5) * 255.0).round() as u8;
+                columns.clear();
+                columns
+                    .extend((0..width).map(|x| channel((x as f64 / width as f64 + phase).sin())));
+                for (y, row) in buffer.pixel_rows().enumerate() {
+                    let y = y as f64 / height as f64;
+                    let r = channel((y + phase).sin());
+                    let b = channel((y - phase).cos());
+                    for (pixel, &g) in row.iter_mut().zip(columns.iter()) {
+                        *pixel = Pixel::new_rgb(r, g, b);
+                    }
                 }
-
-                let frame = &frames[((elapsed * 60.0).round() as usize).clamp(0, 59)];
-
-                buffer.pixels().copy_from_slice(frame);
                 buffer.present().unwrap();
             }
             WindowEvent::CloseRequested
@@ -86,35 +82,18 @@ fn main() {
             _ => {}
         }
     })
-    .with_about_to_wait_handler(|state, _, _| {
-        let (window, _, _) = state;
-        window.request_redraw();
+    .with_about_to_wait_handler(|(window, next, _), surface, el| {
+        if surface.is_none() {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let now = Instant::now();
+        if now >= *next {
+            window.request_redraw();
+            *next = now + Duration::from_secs_f64(1.0 / 60.0);
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(*next));
     });
 
     util::run_app(event_loop, app);
-}
-
-fn pre_render_frames(stride: u32, width: u32, height: u32) -> Vec<Vec<Pixel>> {
-    let render = |frame_id| {
-        let elapsed = ((frame_id as f64) / (60.0)) * 2.0 * PI;
-
-        let coords = (0..height).flat_map(|x| (0..stride).map(move |y| (x, y)));
-        coords
-            .map(|(x, y)| {
-                let y = (y as f64) / (height as f64);
-                let x = (x as f64) / (width as f64);
-                let r = ((((y + elapsed).sin() * 0.5 + 0.5) * 255.0).round() as u32).clamp(0, 255);
-                let g = ((((x + elapsed).sin() * 0.5 + 0.5) * 255.0).round() as u32).clamp(0, 255);
-                let b = ((((y - elapsed).cos() * 0.5 + 0.5) * 255.0).round() as u32).clamp(0, 255);
-
-                Pixel::new_rgb(r as u8, g as u8, b as u8)
-            })
-            .collect::<Vec<_>>()
-    };
-
-    #[cfg(target_family = "wasm")]
-    return (0..60).map(render).collect();
-
-    #[cfg(not(target_family = "wasm"))]
-    (0..60).into_par_iter().map(render).collect()
 }

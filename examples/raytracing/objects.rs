@@ -6,8 +6,8 @@ use crate::vec3::{Point3, Vec3};
 
 #[derive(Debug)]
 pub struct Sphere {
-    center: Point3,
-    radius: f32,
+    pub(crate) center: Point3,
+    pub(crate) radius: f32,
     mat: Material,
 }
 

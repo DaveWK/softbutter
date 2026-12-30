@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use rand::rngs::{SmallRng, SysRng};
 use rand::{RngExt, SeedableRng};
@@ -10,6 +10,7 @@ use crate::world::World;
 
 pub struct Game {
     world: World,
+    pixels: Vec<Pixel>,
     up: Vec3,
     camera_position: Point3,
     pub camera_yaw: f32,
@@ -33,6 +34,7 @@ impl Game {
         let camera_direction = (looking_at - position).normalize();
         let up = Vec3::new(0.0, 1.0, 0.0);
         Self {
+            pixels: Vec::new(),
             world: World::random_scene(&mut rng),
             up,
             camera_position: position,
@@ -43,21 +45,22 @@ impl Game {
         }
     }
 
-    pub fn draw(&self, buffer: &mut Buffer<'_>, scale_factor: f32) {
+    pub fn draw(&mut self, buffer: &mut Buffer<'_>, scale_factor: f32) {
         self.draw_scene(buffer, scale_factor);
         self.draw_ui(buffer, scale_factor);
     }
 
     /// Draw the 3D scene.
-    fn draw_scene(&self, buffer: &mut Buffer<'_>, scale_factor: f32) {
+    fn draw_scene(&mut self, buffer: &mut Buffer<'_>, scale_factor: f32) {
         // Raytracing is expensive, so we only do it once every 4x4 pixel.
         //
         // FIXME(madsmtm): Avoid the need for this once we can do hardware scaling.
         // https://github.com/rust-windowing/softbuffer/issues/177
-        let scale_factor = scale_factor * 4.0;
-
-        let width = buffer.width().get() as f32 / scale_factor;
-        let height = buffer.height().get() as f32 / scale_factor;
+        let scale_factor = (scale_factor * 4.0).max(1.0);
+        let dest_width = buffer.width().get() as usize;
+        let dest_height = buffer.height().get() as usize;
+        let width = (dest_width as f32 / scale_factor).ceil() as usize;
+        let height = (dest_height as f32 / scale_factor).ceil() as usize;
 
         let dist_to_focus = 10.0;
         let aperture = 0.1;
@@ -66,20 +69,21 @@ impl Game {
             self.camera_direction(),
             self.up,
             20.0,
-            width / height,
+            dest_width as f32 / dest_height as f32,
             aperture,
             dist_to_focus,
         );
 
-        let mut pixels = vec![Pixel::default(); width as usize * height as usize];
+        let pixels = &mut self.pixels;
+        pixels.resize(width * height, Pixel::default());
 
         let each_pixel = |rng: &mut SmallRng, i, pixel: &mut Pixel| {
-            let y = i % (width as usize);
-            let x = i / (width as usize);
+            let x = i % width;
+            let y = i / width;
             let mut pixel_color = Color::default();
             for _ in 0..SAMPLES_PER_PIXEL {
-                let s = (y as f32 + rng.random::<f32>()) / (width - 1.0);
-                let t = 1.0 - (x as f32 + rng.random::<f32>()) / (height - 1.0);
+                let s = (x as f32 + rng.random::<f32>()) / width as f32;
+                let t = 1.0 - (y as f32 + rng.random::<f32>()) / height as f32;
                 let r = cam.get_ray(s, t, rng);
                 pixel_color += r.trace(&self.world, MAX_DEPTH, rng);
             }
@@ -105,15 +109,14 @@ impl Game {
                 .for_each(|(i, pixel)| each_pixel(&mut rng, i, pixel));
         }
 
-        // Upscale by `scale_factor`.
-        let width = (buffer.width().get() as f32 / scale_factor) as usize;
-        buffer.pixels_iter().for_each(|(x, y, pixel)| {
-            let x = (x as f32 / scale_factor) as usize;
-            let y = (y as f32 / scale_factor) as usize;
-            if let Some(x) = pixels.get(y * width + x) {
-                *pixel = *x;
+        // Include partial tiles at the right and bottom, skipping row padding.
+        for (y, row) in buffer.pixel_rows().enumerate() {
+            let sy = ((y as f32 / scale_factor) as usize).min(height - 1);
+            let src = &pixels[sy * width..][..width];
+            for (x, pixel) in row[..dest_width].iter_mut().enumerate() {
+                *pixel = src[((x as f32 / scale_factor) as usize).min(width - 1)];
             }
-        });
+        }
     }
 
     /// Draw a simple example UI on top of the scene.

@@ -43,10 +43,14 @@ pub(crate) fn make_surface<D: HasDisplayHandle>(
 ) -> Surface<D, Rc<Window>> {
     let mut surface = Surface::new(context, window.clone()).unwrap();
     let size = window.inner_size();
-    if let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-    {
-        surface.resize(width, height).unwrap();
-    }
+    // A minimized window can initially report zero before its first resize.
+    surface
+        .resize(
+            NonZeroU32::new(size.width).unwrap_or(NonZeroU32::MIN),
+            NonZeroU32::new(size.height).unwrap_or(NonZeroU32::MIN),
+        )
+        .unwrap();
+    window.request_redraw();
     surface
 }
 
@@ -203,16 +207,14 @@ where
     AboutToWaitHandler: FnMut(&mut T, Option<&mut S>, &ActiveEventLoop),
 {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        debug_assert!(self.state.is_none());
-        let mut state = (self.init)(el);
-        self.surface_state = Some((self.init_surface)(el, &mut state));
-        self.state = Some(state);
+        let state = self.state.get_or_insert_with(|| (self.init)(el));
+        if self.surface_state.is_none() {
+            self.surface_state = Some((self.init_surface)(el, state));
+        }
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        let surface_state = self.surface_state.take();
-        debug_assert!(surface_state.is_some());
-        drop(surface_state);
+        self.surface_state = None;
     }
 
     fn window_event(
@@ -221,7 +223,9 @@ where
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        let state = self.state.as_mut().unwrap();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
         let surface_state = self.surface_state.as_mut();
         (self.event)(state, surface_state, window_id, event, event_loop);
     }
@@ -239,7 +243,9 @@ where
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        let state = self.state.as_mut().unwrap();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
         let surface_state = self.surface_state.as_mut();
         (self.device_event)(state, surface_state, event, event_loop);
     }
