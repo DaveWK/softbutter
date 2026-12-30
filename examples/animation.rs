@@ -1,6 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
-use softbutter::{Context, Pixel, Surface};
+use softbutter::{Context, Pixel};
 use std::f64::consts::PI;
 use std::num::NonZeroU32;
 use web_time::Instant;
@@ -27,7 +27,7 @@ fn main() {
 
             (window, old_size, frames)
         },
-        move |_elwft, (window, _old_size, _frames)| Surface::new(&context, window.clone()).unwrap(),
+        move |_elwft, (window, _old_size, _frames)| util::make_surface(&context, window),
     )
     .with_event_handler(move |state, surface, window_id, event, elwt| {
         let (window, old_size, frames) = state;

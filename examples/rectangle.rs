@@ -1,4 +1,4 @@
-use softbutter::{Buffer, Context, Pixel, Surface};
+use softbutter::{Buffer, Context, Pixel};
 use std::num::NonZeroU32;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -37,7 +37,7 @@ fn main() {
 
             (window, flag)
         },
-        move |_elwt, (window, _flag)| Surface::new(&context, window.clone()).unwrap(),
+        move |_elwt, (window, _flag)| util::make_surface(&context, window),
     )
     .with_event_handler(|state, surface, window_id, event, elwt| {
         let (window, flag) = state;

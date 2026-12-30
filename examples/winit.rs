@@ -1,4 +1,4 @@
-use softbutter::{Context, Pixel, Surface};
+use softbutter::{Context, Pixel};
 use std::num::NonZeroU32;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -18,7 +18,7 @@ pub(crate) fn entry(event_loop: EventLoop<()>) {
 
     let app = util::WinitAppBuilder::with_init(
         |elwt| util::make_window(elwt, |w| w),
-        move |_elwt, window| Surface::new(&context, window.clone()).unwrap(),
+        move |_elwt, window| util::make_surface(&context, window),
     )
     .with_event_handler(|window, surface, window_id, event, elwt| {
         elwt.set_control_flow(ControlFlow::Wait);

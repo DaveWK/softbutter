@@ -1,7 +1,10 @@
 /// Common boilerplate for setting up a winit application.
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use raw_window_handle::HasDisplayHandle;
+use softbutter::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -28,6 +31,23 @@ pub(crate) fn make_window(
     let attributes = winit::platform::web::WindowAttributesExtWebSys::with_append(attributes, true);
     let window = elwt.create_window(attributes);
     Rc::new(window.unwrap())
+}
+
+/// Create a surface with the size of its window.
+///
+/// On X11 the window can be asked to redraw before it gets its first resize event.
+#[allow(dead_code)]
+pub(crate) fn make_surface<D: HasDisplayHandle>(
+    context: &Context<D>,
+    window: &Rc<Window>,
+) -> Surface<D, Rc<Window>> {
+    let mut surface = Surface::new(context, window.clone()).unwrap();
+    let size = window.inner_size();
+    if let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+    {
+        surface.resize(width, height).unwrap();
+    }
+    surface
 }
 
 /// Easily constructable winit application.

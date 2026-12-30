@@ -3,7 +3,7 @@
 //! The rest of the window must stay intact even when the system discards what the window shows,
 //! for example when it is minimized and restored, or moved to a screen with another scale factor.
 
-use softbutter::{Buffer, Context, Pixel, Rect, Surface};
+use softbutter::{Buffer, Context, Pixel, Rect};
 use std::num::NonZeroU32;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -57,7 +57,7 @@ fn main() {
             let previous_square: Option<Rect> = None;
             (window, frame, previous_square)
         },
-        move |_elwt, (window, _, _)| Surface::new(&context, window.clone()).unwrap(),
+        move |_elwt, (window, _, _)| util::make_surface(&context, window),
     )
     .with_event_handler(|state, surface, window_id, event, elwt| {
         let (window, frame, previous_square) = state;

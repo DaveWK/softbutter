@@ -356,6 +356,10 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
     fn next_buffer(&mut self, _alpha_mode: AlphaMode) -> Result<BufferImpl<'_>, SoftBufferError> {
         tracing::trace!("next_buffer: window={:X}", self.window);
 
+        let size = self
+            .size
+            .expect("Must set size of surface before calling `next_buffer()`");
+
         // Finish waiting on the previous `shm::PutImage` request, if any.
         self.buffer.finish_wait(&self.display.connection)?;
 
@@ -367,7 +371,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             depth: self.depth,
             buffer: &mut self.buffer,
             buffer_presented: &mut self.buffer_presented,
-            size: self.size,
+            size,
         })
     }
 
@@ -424,7 +428,7 @@ pub struct BufferImpl<'surface> {
     depth: u8,
     buffer: &'surface mut Buffer,
     buffer_presented: &'surface mut bool,
-    size: Option<(NonZeroU16, NonZeroU16)>,
+    size: (NonZeroU16, NonZeroU16),
 }
 
 impl BufferInterface for BufferImpl<'_> {
@@ -433,11 +437,11 @@ impl BufferInterface for BufferImpl<'_> {
     }
 
     fn width(&self) -> NonZeroU32 {
-        self.size.unwrap().0.into()
+        self.size.0.into()
     }
 
     fn height(&self) -> NonZeroU32 {
-        self.size.unwrap().1.into()
+        self.size.1.into()
     }
 
     #[inline]
@@ -456,9 +460,7 @@ impl BufferInterface for BufferImpl<'_> {
 
     /// Push the buffer to the window.
     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
-        let (surface_width, surface_height) = self
-            .size
-            .expect("Must set size of surface before calling `present_with_damage()`");
+        let (surface_width, surface_height) = self.size;
 
         tracing::trace!("present: window={:X}", self.window);
 

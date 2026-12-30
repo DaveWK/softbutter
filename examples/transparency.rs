@@ -37,7 +37,7 @@
 //! - Premultiplied:  Fully-transparent.
 //!
 //! For images of the expected output, see <https://github.com/rust-windowing/softbuffer/pull/321>.
-use softbutter::{AlphaMode, Context, Pixel, Surface};
+use softbutter::{AlphaMode, Context, Pixel};
 use std::num::NonZeroU32;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -54,7 +54,7 @@ fn main() {
 
     let app = util::WinitAppBuilder::with_init(
         |elwt| util::make_window(elwt, |w| w),
-        move |_elwt, window| Surface::new(&context, window.clone()).unwrap(),
+        move |_elwt, window| util::make_surface(&context, window),
     )
     .with_event_handler(|window, surface, window_id, event, elwt| {
         elwt.set_control_flow(ControlFlow::Wait);
