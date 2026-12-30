@@ -1,0 +1,14 @@
+# A package of its own, since the other examples need winit, which doesn't support UEFI.
+[package]
+name = "softbutter-uefi-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "softbutter-uefi-example"
+test = false
+
+[dependencies]
+softbutter = { path = "../.." }
+uefi = { version = "0.42.0", features = ["global_allocator"] }
