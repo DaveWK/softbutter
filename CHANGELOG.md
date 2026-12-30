@@ -11,6 +11,8 @@ This is the first version of Softbutter, a fork of softbuffer. The versions up t
 - Flush X11 frames, bound wire requests and fix wide allocations and per-frame SHM tracking.
 - Honor the KMS pitch and release old framebuffers after scanout changes. The legacy KMS path supports opaque and ignored alpha.
 - Avoid posting abandoned frames on Android and preserve canvas alpha on Web.
+- On Web, create the canvas context without an alpha channel for `AlphaMode::Opaque`, so the browser knows that the canvas is opaque. Such a canvas can't become transparent later: `AlphaMode::Postmultiplied` then returns `SoftBufferError::UnsupportedAlphaMode`. Configure `AlphaMode::Postmultiplied` first to switch between the two.
+- **Breaking:** On Web, the context is created by the first `Surface::configure` or `Surface::resize`. These now report that the canvas has another type of context or was transferred, instead of `Surface::new`. Browsers other than Firefox still report a canvas controlled by an `OffscreenCanvas` in `Surface::new`.
 - On Web, `Surface::fetch` names the actual error, for example a canvas that is too large to read, instead of always blaming a different origin.
 - Restore selected GDI objects on resize and report drawing failures.
 - Return errors when shared memory or an `IOSurface` can't be allocated or locked, instead of panicking.

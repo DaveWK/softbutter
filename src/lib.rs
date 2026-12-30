@@ -81,15 +81,12 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     ///
     /// # Platform Dependent Behavior
     ///
-    /// - Web: If the handle is a [`WebOffscreenCanvasWindowHandle`], this will error if another
-    ///   context than "2d" was already created for the canvas. If the handle is a
-    ///   [`WebCanvasWindowHandle`], this will additionally error if the canvas was already
-    ///   controlled by an `OffscreenCanvas`.
+    /// - Web: The context of the canvas is created by the first [`Surface::configure`], which will
+    ///   error if another context than "2d" was already created or if the canvas was transferred.
+    ///   Browsers other than Firefox already report a canvas that is controlled by an
+    ///   `OffscreenCanvas` here.
     /// - UEFI: This always errors. Use `Surface::from_uefi_graphics_output`, which only exists on
     ///   that platform.
-    ///
-    /// [`WebCanvasWindowHandle`]: raw_window_handle::WebCanvasWindowHandle
-    /// [`WebOffscreenCanvasWindowHandle`]: raw_window_handle::WebOffscreenCanvasWindowHandle
     pub fn new(context: &Context<D>, window: W) -> Result<Self, SoftBufferError> {
         match SurfaceDispatch::new(window, &context.context_impl) {
             Ok(surface_dispatch) => Ok(Self {
@@ -141,6 +138,15 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// in the upper-left corner of the window. It is recommended in most production use cases
     /// to have the buffer fill the entire window. Use your windowing library to find the size
     /// of the window.
+    ///
+    /// ## Platform Dependent Behavior
+    ///
+    /// - Web: Whether a canvas can be transparent is decided once, when its context is created. If
+    ///   the first configured mode is [`AlphaMode::Opaque`], or if the application created an opaque
+    ///   context, [`AlphaMode::Postmultiplied`] is no longer supported and returns
+    ///   [`SoftBufferError::UnsupportedAlphaMode`]. To switch between the two, configure
+    ///   [`AlphaMode::Postmultiplied`] first. Changing the size or switching to
+    ///   [`AlphaMode::Opaque`] clears the canvas.
     //
     // TODO(madsmtm): What are the exact semantics of configuring? Should it always re-create the
     // buffers, or should that only be done in `next_buffer` if properties changed?
@@ -795,7 +801,7 @@ pub enum AlphaMode {
     ///
     /// ## Platform Dependent Behavior
     ///
-    /// - Web: Supported.
+    /// - Web: Supported, unless the canvas was opaque first. See [`Surface::configure`].
     /// - Android, DRM/KMS, Orbital, Wayland, Windows, X11: Not supported (yet unknown if they can
     ///   be, feel free to open an issue about it).
     /// - macOS/iOS: Cannot be supported in a zero-copy manner.

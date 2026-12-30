@@ -37,7 +37,7 @@
 //! - Premultiplied:  Fully-transparent.
 //!
 //! For images of the expected output, see <https://github.com/rust-windowing/softbuffer/pull/321>.
-use softbutter::{AlphaMode, Context, Pixel};
+use softbutter::{AlphaMode, Context, Pixel, Surface};
 use std::num::NonZeroU32;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -54,7 +54,21 @@ fn main() {
 
     let app = util::WinitAppBuilder::with_init(
         |elwt| util::make_window(elwt, |w| w),
-        move |_elwt, window| util::make_surface(&context, window),
+        move |_elwt, window| {
+            let mut surface = Surface::new(&context, window.clone()).unwrap();
+            let size = window.inner_size();
+            let width = NonZeroU32::new(size.width).unwrap_or(NonZeroU32::MIN);
+            let height = NonZeroU32::new(size.height).unwrap_or(NonZeroU32::MIN);
+            // On Web, a canvas that was opaque first can't become transparent later.
+            if surface.supports_alpha_mode(AlphaMode::Postmultiplied) {
+                surface
+                    .configure(width, height, AlphaMode::Postmultiplied)
+                    .unwrap();
+            }
+            surface.configure(width, height, AlphaMode::Opaque).unwrap();
+            window.request_redraw();
+            surface
+        },
     )
     .with_event_handler(|window, surface, window_id, event, elwt| {
         elwt.set_control_flow(ControlFlow::Wait);

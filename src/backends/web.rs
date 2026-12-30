@@ -2,11 +2,11 @@
 
 #![allow(clippy::uninlined_format_args)]
 
-use js_sys::{Object, Reflect};
+use js_sys::{Function, Object, Reflect};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::ImageData;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+use web_sys::{ContextAttributes2d, ImageData};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 
 use crate::backend_interface::*;
@@ -35,8 +35,15 @@ impl<D: HasDisplayHandle> ContextInterface<D> for WebDisplayImpl<D> {
 
 #[derive(Debug)]
 pub struct WebImpl<D, W> {
-    /// The handle and context to the canvas that we're drawing to.
+    /// The canvas that we're drawing to.
     canvas: Canvas,
+
+    /// The context of the canvas. Whether it has an alpha channel can't be changed later, so it is
+    /// only created once the alpha mode is known.
+    ctx: Option<Context2d>,
+
+    /// Whether [`AlphaMode::Opaque`] is configured.
+    opaque: bool,
 
     /// The buffer that we're drawing to.
     buffer: util::PixelBuffer,
@@ -56,26 +63,33 @@ pub struct WebImpl<D, W> {
     _display: PhantomData<D>,
 }
 
-/// Holding canvas and context for [`HtmlCanvasElement`] or [`OffscreenCanvas`],
-/// since they have different types.
+/// Holding [`HtmlCanvasElement`] or [`OffscreenCanvas`], since they have different types.
 #[derive(Debug)]
 enum Canvas {
-    Canvas {
-        canvas: HtmlCanvasElement,
-        ctx: CanvasRenderingContext2d,
-    },
-    OffscreenCanvas {
-        canvas: OffscreenCanvas,
-        ctx: OffscreenCanvasRenderingContext2d,
-    },
+    Canvas(HtmlCanvasElement),
+    OffscreenCanvas(OffscreenCanvas),
+}
+
+/// The context of a [`Canvas`].
+#[derive(Debug)]
+struct Context2d {
+    kind: Context2dKind,
+    /// Whether pixels can be transparent.
+    alpha: bool,
+}
+
+#[derive(Debug)]
+enum Context2dKind {
+    Canvas(CanvasRenderingContext2d),
+    OffscreenCanvas(OffscreenCanvasRenderingContext2d),
 }
 
 impl<D: HasDisplayHandle, W: HasWindowHandle> WebImpl<D, W> {
-    fn from_canvas(canvas: HtmlCanvasElement, window: W) -> Result<Self, SoftBufferError> {
-        let ctx = Self::resolve_ctx(canvas.get_context("2d").ok(), "CanvasRenderingContext2d")?;
-
-        Ok(Self {
-            canvas: Canvas::Canvas { canvas, ctx },
+    fn from_canvas(canvas: Canvas, window: W) -> Self {
+        Self {
+            canvas,
+            ctx: None,
+            opaque: false,
             buffer: util::PixelBuffer(Vec::new()),
             #[cfg(target_feature = "atomics")]
             upload: None,
@@ -83,40 +97,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> WebImpl<D, W> {
             size: None,
             window_handle: window,
             _display: PhantomData,
-        })
-    }
-
-    fn from_offscreen_canvas(canvas: OffscreenCanvas, window: W) -> Result<Self, SoftBufferError> {
-        let ctx = Self::resolve_ctx(
-            canvas.get_context("2d").ok(),
-            "OffscreenCanvasRenderingContext2d",
-        )?;
-
-        Ok(Self {
-            canvas: Canvas::OffscreenCanvas { canvas, ctx },
-            buffer: util::PixelBuffer(Vec::new()),
-            #[cfg(target_feature = "atomics")]
-            upload: None,
-            buffer_presented: false,
-            size: None,
-            window_handle: window,
-            _display: PhantomData,
-        })
-    }
-
-    fn resolve_ctx<T: JsCast>(
-        result: Option<Option<Object>>,
-        name: &str,
-    ) -> Result<T, SoftBufferError> {
-        let ctx = result
-            .swbuf_err("Canvas already controlled using `OffscreenCanvas`")?
-            .swbuf_err(format!(
-                "A canvas context other than `{name}` was already created"
-            ))?
-            .dyn_into()
-            .unwrap_or_else(|_| panic!("`getContext(\"2d\") didn't return a `{name}`"));
-
-        Ok(ctx)
+        }
     }
 }
 
@@ -149,12 +130,19 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
                 let value: &JsValue = unsafe { handle.obj.cast().as_ref() };
                 let canvas: OffscreenCanvas = value.clone().unchecked_into();
 
-                return Self::from_offscreen_canvas(canvas, window).map_err(InitError::Failure);
+                return Ok(Self::from_canvas(Canvas::OffscreenCanvas(canvas), window));
             }
             _ => return Err(InitError::Unsupported(window)),
         };
 
-        Self::from_canvas(canvas, window).map_err(InitError::Failure)
+        // An unknown context type never creates a context. It is an error if the canvas was
+        // transferred, except in Firefox, where only `configure` notices that.
+        canvas
+            .get_context("softbutter")
+            .ok()
+            .swbuf_err(CANVAS_TRANSFERRED)?;
+
+        Ok(Self::from_canvas(Canvas::Canvas(canvas), window))
     }
 
     /// Get the inner window handle.
@@ -165,42 +153,67 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
 
     #[inline]
     fn supports_alpha_mode(&self, alpha_mode: AlphaMode) -> bool {
-        matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Postmultiplied)
+        match alpha_mode {
+            AlphaMode::Opaque => true,
+            AlphaMode::Postmultiplied => self.ctx.as_ref().is_none_or(|ctx| ctx.alpha),
+            _ => false,
+        }
     }
 
-    /// De-duplicates the error handling between `HtmlCanvasElement` and `OffscreenCanvas`.
-    /// Resize the canvas to the given dimensions.
+    /// Resize the canvas to the given dimensions, and create its context the first time.
     fn configure(
         &mut self,
         width: NonZeroU32,
         height: NonZeroU32,
-        _alpha_mode: AlphaMode,
+        alpha_mode: AlphaMode,
     ) -> Result<(), SoftBufferError> {
-        if self.size != Some((width, height)) {
+        let opaque = alpha_mode == AlphaMode::Opaque;
+        let resized = self.size != Some((width, height));
+
+        if resized {
             let len = width.get() as usize * height.get() as usize;
             self.buffer
                 .0
                 .try_reserve(len.saturating_sub(self.buffer.len()))
                 .swbuf_err("Failed to allocate canvas pixels")?;
+        }
+
+        let ctx = match &mut self.ctx {
+            Some(ctx) => ctx,
+            ctx => ctx.insert(self.canvas.create_context(!opaque)?),
+        };
+        if !opaque && !ctx.alpha {
+            return Err(SoftBufferError::UnsupportedAlphaMode { alpha_mode });
+        }
+
+        if resized {
+            let len = width.get() as usize * height.get() as usize;
             self.buffer.resize(len, Pixel::INIT);
             self.buffer_presented = false;
             #[cfg(target_feature = "atomics")]
             {
                 self.upload = None;
             }
-            self.canvas.set_width(width.get());
-            self.canvas.set_height(height.get());
             self.size = Some((width, height));
         }
 
-        // TODO: Re-resolve the canvas context with `alpha` value.
+        // Setting the size also clears the canvas. Do that when it becomes opaque, so that no
+        // transparent pixels are left. Pixels that are presented later are opaque already, which
+        // `AlphaMode::Opaque` requires, so the alpha channel needn't be written for each frame.
+        if resized || (opaque && !self.opaque) {
+            self.canvas.set_size(width.get(), height.get());
+            if opaque {
+                ctx.fill_black(width.get(), height.get());
+            }
+        }
+        self.opaque = opaque;
 
         Ok(())
     }
 
     fn next_buffer(&mut self, _alpha_mode: AlphaMode) -> Result<BufferImpl<'_>, SoftBufferError> {
         Ok(BufferImpl {
-            canvas: &self.canvas,
+            ctx: self.ctx.as_ref(),
             buffer: &mut self.buffer,
             #[cfg(target_feature = "atomics")]
             upload: &mut self.upload,
@@ -216,7 +229,9 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
 
         // The size of the canvas doesn't matter, pixels outside of it are transparent.
         let image_data = self
-            .canvas
+            .ctx
+            .as_ref()
+            .expect("the context is created before the size is set")
             .get_image_data(0., 0., width.get().into(), height.get().into())
             .map_err(|error| {
                 let message = match JsError::new(&error) {
@@ -238,6 +253,95 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
             .map(|&[r, g, b, a]| Pixel { r, g, b, a })
             .collect())
     }
+}
+
+const CANVAS_TRANSFERRED: &str = "Canvas already controlled using `OffscreenCanvas`";
+
+impl Canvas {
+    /// Get the 2D context of the canvas, and create it with or without an alpha channel if there is
+    /// none yet. The options of an existing context can't be changed, the browser ignores them.
+    fn create_context(&self, alpha: bool) -> Result<Context2d, SoftBufferError> {
+        fn resolve<T: JsCast>(ctx: Option<Object>, name: &str) -> Result<T, SoftBufferError> {
+            Ok(ctx
+                .swbuf_err(format!(
+                    "A canvas context other than `{name}` was already created"
+                ))?
+                .dyn_into()
+                .unwrap_or_else(|_| panic!("`getContext(\"2d\") didn't return a `{name}`")))
+        }
+
+        let options = ContextAttributes2d::new();
+        options.set_alpha(alpha);
+
+        let (kind, is_new) = match self {
+            Self::Canvas(canvas) => {
+                let ctx = canvas
+                    .get_context_with_context_options("2d", &options)
+                    .ok()
+                    .swbuf_err(CANVAS_TRANSFERRED)?;
+                let ctx = resolve(ctx, "CanvasRenderingContext2d")?;
+                (Context2dKind::Canvas(ctx), false)
+            }
+            Self::OffscreenCanvas(canvas) => {
+                let is_new = !reports_attributes("OffscreenCanvasRenderingContext2D")
+                    && has_no_context(canvas);
+                let ctx = canvas
+                    .get_context_with_context_options("2d", &options)
+                    .ok()
+                    .swbuf_err("The `OffscreenCanvas` was transferred")?;
+                let ctx = resolve(ctx, "OffscreenCanvasRenderingContext2d")?;
+                (Context2dKind::OffscreenCanvas(ctx), is_new)
+            }
+        };
+
+        let mut ctx = Context2d { kind, alpha };
+        if !is_new {
+            ctx.alpha = match ctx.alpha_attribute() {
+                Some(alpha) => alpha,
+                None => {
+                    // A cleared canvas is transparent black, or opaque black without alpha channel.
+                    // With protection against fingerprinting, the pixel is random. Don't claim
+                    // support for transparency then.
+                    self.set_size(1, 1);
+                    ctx.get_image_data(0., 0., 1., 1.)
+                        .is_ok_and(|image_data| image_data.data().0 == [0; 4])
+                }
+            };
+        }
+        Ok(ctx)
+    }
+
+    /// Set the size of the canvas. This clears it and resets the state of its context, even if the
+    /// size stays the same.
+    fn set_size(&self, width: u32, height: u32) {
+        match self {
+            Self::Canvas(canvas) => {
+                canvas.set_width(width);
+                canvas.set_height(height);
+            }
+            Self::OffscreenCanvas(canvas) => {
+                canvas.set_width(width);
+                canvas.set_height(height);
+            }
+        }
+    }
+}
+
+/// Whether contexts of the given class have `getContextAttributes`. In Firefox, those of an
+/// `OffscreenCanvas` don't.
+fn reports_attributes(class: &str) -> bool {
+    Reflect::get(&js_sys::global(), &class.into())
+        .and_then(|class| Reflect::get(&class, &"prototype".into()))
+        .and_then(|prototype| Reflect::has(&prototype, &"getContextAttributes".into()))
+        .unwrap_or(false)
+}
+
+/// Whether no context was created for the canvas yet. This clears the canvas if there is one.
+fn has_no_context(canvas: &OffscreenCanvas) -> bool {
+    // There is no way to ask, but only a canvas without context fails with this error.
+    canvas
+        .transfer_to_image_bitmap()
+        .is_err_and(|error| JsError::new(&error).name == "InvalidStateError")
 }
 
 /// The name and message of a JavaScript exception.
@@ -264,25 +368,36 @@ impl fmt::Display for JsError {
     }
 }
 
-impl Canvas {
-    fn set_width(&self, width: u32) {
-        match self {
-            Self::Canvas { canvas, .. } => canvas.set_width(width),
-            Self::OffscreenCanvas { canvas, .. } => canvas.set_width(width),
-        }
+impl Context2d {
+    /// Whether the context has an alpha channel, if the browser can tell.
+    fn alpha_attribute(&self) -> Option<bool> {
+        let ctx: &JsValue = match &self.kind {
+            Context2dKind::Canvas(ctx) => ctx,
+            Context2dKind::OffscreenCanvas(ctx) => ctx,
+        };
+        let get_attributes: Function = Reflect::get(ctx, &"getContextAttributes".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let attributes = get_attributes.call0(ctx).ok()?;
+        Reflect::get(&attributes, &"alpha".into()).ok()?.as_bool()
     }
 
-    fn set_height(&self, height: u32) {
-        match self {
-            Self::Canvas { canvas, .. } => canvas.set_height(height),
-            Self::OffscreenCanvas { canvas, .. } => canvas.set_height(height),
+    /// Fill a canvas that was just cleared.
+    fn fill_black(&self, width: u32, height: u32) {
+        // Black is the default color, and clearing also reset clipping and transformations.
+        match &self.kind {
+            Context2dKind::Canvas(ctx) => ctx.fill_rect(0., 0., width.into(), height.into()),
+            Context2dKind::OffscreenCanvas(ctx) => {
+                ctx.fill_rect(0., 0., width.into(), height.into())
+            }
         }
     }
 
     fn get_image_data(&self, sx: f64, sy: f64, sw: f64, sh: f64) -> Result<ImageData, JsValue> {
-        match self {
-            Canvas::Canvas { ctx, .. } => ctx.get_image_data(sx, sy, sw, sh),
-            Canvas::OffscreenCanvas { ctx, .. } => ctx.get_image_data(sx, sy, sw, sh),
+        match &self.kind {
+            Context2dKind::Canvas(ctx) => ctx.get_image_data(sx, sy, sw, sh),
+            Context2dKind::OffscreenCanvas(ctx) => ctx.get_image_data(sx, sy, sw, sh),
         }
     }
 
@@ -299,12 +414,12 @@ impl Canvas {
         width: f64,
         height: f64,
     ) -> Result<(), JsValue> {
-        match self {
-            Self::Canvas { ctx, .. } => ctx
+        match &self.kind {
+            Context2dKind::Canvas(ctx) => ctx
                 .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
                     imagedata, dx, dy, dirty_x, dirty_y, width, height,
                 ),
-            Self::OffscreenCanvas { ctx, .. } => ctx
+            Context2dKind::OffscreenCanvas(ctx) => ctx
                 .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
                     imagedata, dx, dy, dirty_x, dirty_y, width, height,
                 ),
@@ -314,7 +429,8 @@ impl Canvas {
 
 #[derive(Debug)]
 pub struct BufferImpl<'surface> {
-    canvas: &'surface Canvas,
+    /// This is only `None` if the size isn't set either.
+    ctx: Option<&'surface Context2d>,
     buffer: &'surface mut util::PixelBuffer,
     #[cfg(target_feature = "atomics")]
     upload: &'surface mut Option<js_sys::Uint8ClampedArray>,
@@ -403,19 +519,21 @@ impl BufferInterface for BufferImpl<'_> {
             ImageData::new_with_u8_clamped_array(wasm_bindgen::Clamped(bitmap), buffer_width.get());
         let image_data = result.ok().swbuf_err("Failed to create canvas ImageData")?;
 
+        let ctx = self
+            .ctx
+            .expect("the context is created before the size is set");
         for rect in clipped {
-            self.canvas
-                .put_image_data(
-                    &image_data,
-                    0.0,
-                    0.0,
-                    rect.x.into(),
-                    rect.y.into(),
-                    rect.width.get().into(),
-                    rect.height.get().into(),
-                )
-                .ok()
-                .swbuf_err("Failed to update canvas")?;
+            ctx.put_image_data(
+                &image_data,
+                0.0,
+                0.0,
+                rect.x.into(),
+                rect.y.into(),
+                rect.width.get().into(),
+                rect.height.get().into(),
+            )
+            .ok()
+            .swbuf_err("Failed to update canvas")?;
         }
 
         *self.buffer_presented = true;
