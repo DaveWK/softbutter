@@ -51,24 +51,37 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-server-runner \
 
 Open the printed link in a browser.
 
-## Pixel layout and clipping under UEFI
+## UEFI
 
-The QEMU smoke test boots an x86-64 UEFI application under OVMF. It uses
-Softbutter's `Pixel` and rectangle clipping code to draw through the Graphics
-Output Protocol (GOP), then reads back 35 pixels after each of three updates.
-This covers padded rows, partial damage and fully clipped damage. Softbutter
-still has no UEFI window backend.
+### Automated test
 
-On Fedora, install `qemu-system-x86-core` and `edk2-ovmf`, then run
+The test boots a UEFI application in QEMU, with the OVMF firmware and without opening a window. It
+draws with Softbutter, reads the screen back from the firmware and compares every pixel. It covers
+whole and partial frames, damage outside the buffer and the screen, sizes that need padded rows,
+abandoned frames, changes of size and graphics mode, reading the screen back, and errors of the
+firmware. It runs once on a screen with a frame buffer and once on one that has none.
+
+On Fedora, install `qemu-system-x86-core`, `qemu-device-display-virtio-gpu-pci` and `edk2-ovmf`,
+then run
 
 ```sh
 rustup target add x86_64-unknown-uefi
 bash tests/uefi/run.sh
 ```
 
-Set `OVMF_BIOS` if the combined OVMF firmware image is installed elsewhere.
-Success prints `SOFTBUTTER_GOP_PASS 105 RGB comparisons` and returns zero.
-The guest uses QEMU-specific debug ports and is intended only for emulation.
+Set `OVMF_BIOS` if the combined OVMF firmware image is installed elsewhere. For each screen, success
+prints `SOFTBUTTER_GOP_PASS` and the number of compared pixels. The script then returns zero. The
+application uses QEMU's debug ports and is intended only for emulation. Nobody has run the backend on
+real firmware yet.
+
+### Example
+
+```sh
+cargo build --manifest-path examples/uefi/Cargo.toml --target x86_64-unknown-uefi --target-dir target
+```
+
+Copy `target/x86_64-unknown-uefi/debug/softbutter-uefi-example.efi` to
+`EFI/BOOT/BOOTX64.EFI` on a FAT file system and boot from it, for example in QEMU.
 
 ## Android
 

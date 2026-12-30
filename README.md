@@ -48,6 +48,11 @@ physical size of the window. Repeat when the size changes. Call `Surface::next_b
 `Buffer` that you can draw into. Once you're done drawing, call `Buffer::present()` to show the buffer
 on the window. There is an [example](#example) below.
 
+UEFI has no windows, and `raw-window-handle` has no type for its screens. There, create the surface
+with `Surface::from_uefi_graphics_output`, which takes a pointer to the firmware's Graphics Output
+Protocol and needs no `Context`. The rest is the same. See the
+[UEFI example](https://github.com/DaveWK/softbutter/tree/main/examples/uefi).
+
 Note that Softbutter only provides the `&mut [...]` buffer, it does not provide any rendering
 primitives for drawing rectangles, circles, curves and so on. For that, you'll want to use crates
 like [`tiny-skia`](https://docs.rs/tiny-skia/) or [`vello_cpu`](https://docs.rs/vello_cpu/).
@@ -87,6 +92,7 @@ has all of them.
 | macOS    | Colors are sRGB instead of the display's own color space. | [DioxusLabs/softbuffer](https://github.com/DioxusLabs/softbuffer/commit/3565549a1a7a8a3b896bba93b3b2f6916e2c9225) by Nico Burns |
 | Web      | Reading the window back keeps the transparency of its pixels. | Softbutter |
 | Android  | A frame that was abandoned isn't shown. | Softbutter |
+| UEFI     | Draws on the firmware's screen, before an operating system is started. | Softbutter |
 | DRM/KMS  | Follows the row length that the driver chose, and releases framebuffers that are no longer shown. | Softbutter |
 
 The commits keep their authors.
@@ -102,6 +108,7 @@ nobody has run it there yet, **including on macOS**.
 | XCB / Xlib (X11)   | Tested on Linux, compiles on FreeBSD and NetBSD |
 | Win32              | Tested |
 | WebAssembly        | Tested in Firefox and Chrome |
+| UEFI               | Tested in QEMU on x86-64, but not on real firmware. Compiles on i686 and AArch64 |
 | AppKit (macOS)     | Compiles |
 | UIKit (iOS)        | Compiles |
 | Android NDK        | Compiles |
@@ -111,7 +118,6 @@ nobody has run it there yet, **including on macOS**.
 | Haiku              | Not supported |
 | OpenHarmony OS NDK | Not supported ([softbuffer #261](https://github.com/rust-windowing/softbuffer/pull/261)) |
 | WinRT              | Not supported |
-| UEFI               | Not supported ([softbuffer #282](https://github.com/rust-windowing/softbuffer/pull/282)) |
 
 Beware that big endian targets are much less tested, and may behave incorrectly.
 

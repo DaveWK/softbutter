@@ -14,6 +14,7 @@ This is the first version of Softbutter, a fork of softbuffer. The versions up t
 - Restore selected GDI objects on resize and report drawing failures.
 - Return errors when shared memory or an `IOSurface` can't be allocated or locked, instead of panicking.
 - Added `Surface::supports_alpha_mode` for querying supported alpha modes, and the error `SoftBufferError::UnsupportedAlphaMode`.
+- Added support for UEFI. `Surface::from_uefi_graphics_output` creates a surface for the firmware's Graphics Output Protocol, which `UefiGraphicsOutput` wraps. Both only exist on UEFI.
 - Added `PixelFormat` enum.
 - Added `Buffer::pixels()` for accessing the buffer's pixel data.
 - Added `Buffer::pixel_rows()` for iterating over rows of the buffer data.
