@@ -65,9 +65,9 @@ The commits keep their authors.
 
 Softbutter supports many platforms, some to a higher degree than others. This is codified with a "tier" system. Tier 1 platforms can be thought of as "tested and guaranteed to work", tier 2 as "will likely work", and tier 3 as "builds in CI".
 
-The tiers are softbuffer's. For Softbutter, Wayland, X11 and Windows were tested. **The macOS and iOS
-code compiles, but nobody has run it in Softbutter yet**, and the other platforms are unchanged and
-untested.
+The tiers are softbuffer's. Softbutter was tested in windows on Wayland, X11 and Windows. **On macOS and
+the web it compiles, but nobody has run it yet.** On iOS, Android, Redox, FreeBSD and DRM/KMS it is
+untested, and the first four haven't even been compiled.
 
 The current status is as follows (based on the list of platforms exposed by [`raw-window-handle`](https://crates.io/crates/raw-window-handle)):
 
