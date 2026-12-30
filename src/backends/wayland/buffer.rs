@@ -67,7 +67,9 @@ fn create_memfile() -> File {
 // Returns `None` if the size doesn't fit in an `i32`, since that's the type the size is sent to
 // the compositor as.
 pub(super) fn get_pool_size(width: i32, height: i32) -> Option<i32> {
-    let size = (width as u64 * height as u64 * 4).checked_next_power_of_two()?;
+    // The compositor also gets the length of a row, padding included, as an `i32`.
+    let byte_stride = i32::try_from(util::checked_byte_stride(width as u32)?).ok()?;
+    let size = (byte_stride as u64 * height as u64).checked_next_power_of_two()?;
     i32::try_from(size).ok()
 }
 
@@ -261,6 +263,18 @@ mod tests {
         // negative size, which made `set_len` fail.
         assert_eq!(get_pool_size(16_385, 16_384), None);
         assert_eq!(get_pool_size(i32::MAX, i32::MAX), None);
+    }
+
+    /// Rows can be padded, so the pool has to hold more than the pixels.
+    #[test]
+    fn pool_holds_padded_rows() {
+        for (width, height) in [(1, 64), (3, 1000), (1025, 1023)] {
+            let needed = util::byte_stride(width as u32) as i32 * height;
+            assert!(
+                get_pool_size(width, height).unwrap() >= needed,
+                "{width}x{height}"
+            );
+        }
     }
 
     /// Failing to grow the file is returned instead of being ignored.

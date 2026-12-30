@@ -23,6 +23,7 @@
 - Fixed tearing on Windows by presenting through a DXGI flip model swap chain where available.
 - On Windows, fix `present_with_damage` leaving the parts of the window that the system invalidated unpainted, for example after restoring the window from minimized.
 - On Wayland, no longer block when the compositor keeps the buffer of a covered window, which stopped the program's other windows too.
+- On Wayland, fix the shared memory being too small for padded rows in debug builds.
 
 # 0.4.8
 

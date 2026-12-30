@@ -112,3 +112,11 @@ pub(crate) fn byte_stride(width: u32) -> u32 {
     let mask = row_alignment * 4 - 1;
     ((width * 32 + mask) & !mask) >> 3
 }
+
+/// Like [`byte_stride`], but returns `None` for widths whose stride can't be computed.
+#[allow(dead_code)] // Only used on Wayland.
+pub(crate) fn checked_byte_stride(width: u32) -> Option<u32> {
+    // `byte_stride` counts in bits, and adds less than 64 of them.
+    width.checked_mul(32)?.checked_add(64)?;
+    Some(byte_stride(width))
+}
