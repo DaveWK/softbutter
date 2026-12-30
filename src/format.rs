@@ -27,11 +27,11 @@ pub enum PixelFormat {
     // This uses roughly the same naming scheme as WebGPU does.
     /// 32-bit BGRA, `u8` per channel. Laid out in memory as `B,G,R,A`.
     ///
-    /// **This is currently the default on macOS/iOS, KMS/DRM, Orbital, Wayland, Windows and X11**.
+    /// **This is currently the default on macOS/iOS, KMS/DRM, Orbital, UEFI, Wayland, Windows and X11**.
     ///
     /// ## Platform Support
     ///
-    /// - macOS/iOS, KMS/DRM, Orbital, Wayland, Windows and X11: Supported.
+    /// - macOS/iOS, KMS/DRM, Orbital, UEFI, Wayland, Windows and X11: Supported.
     /// - Android and Web: Not yet supported.
     #[cfg_attr(not(any(target_family = "wasm", target_os = "android")), default)]
     #[doc(alias = "Argb8888")]
@@ -46,7 +46,7 @@ pub enum PixelFormat {
     /// ## Platform Support
     ///
     /// - Android and Web: Supported.
-    /// - macOS/iOS, KMS/DRM, Orbital, Wayland, Windows and X11: Not yet supported.
+    /// - macOS/iOS, KMS/DRM, Orbital, UEFI, Wayland, Windows and X11: Not yet supported.
     #[cfg_attr(any(target_family = "wasm", target_os = "android"), default)]
     #[doc(alias = "Abgr8888")]
     #[doc(alias = "Xbgr8888")]

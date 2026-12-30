@@ -12,12 +12,15 @@ pub(crate) mod cg;
         target_vendor = "apple",
         target_os = "redox",
         target_family = "wasm",
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "uefi"
     ))
 ))]
 pub(crate) mod kms;
 #[cfg(target_os = "redox")]
 pub(crate) mod orbital;
+#[cfg(target_os = "uefi")]
+pub(crate) mod uefi;
 #[cfg(all(
     feature = "wayland",
     not(any(
@@ -25,7 +28,8 @@ pub(crate) mod orbital;
         target_vendor = "apple",
         target_os = "redox",
         target_family = "wasm",
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "uefi"
     ))
 ))]
 pub(crate) mod wayland;
@@ -40,7 +44,8 @@ pub(crate) mod win32;
         target_vendor = "apple",
         target_os = "redox",
         target_family = "wasm",
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "uefi"
     ))
 ))]
 pub(crate) mod x11;

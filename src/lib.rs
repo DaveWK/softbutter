@@ -24,6 +24,8 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 
 use self::backend_dispatch::*;
 use self::backend_interface::*;
+#[cfg(target_os = "uefi")]
+pub use self::backends::uefi::UefiGraphicsOutput;
 use self::error::InitError;
 pub use self::error::SoftBufferError;
 pub use self::format::PixelFormat;
@@ -83,6 +85,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     ///   context than "2d" was already created for the canvas. If the handle is a
     ///   [`WebCanvasWindowHandle`], this will additionally error if the canvas was already
     ///   controlled by an `OffscreenCanvas`.
+    /// - UEFI: This always errors. Use `Surface::from_uefi_graphics_output`, which only exists on
+    ///   that platform.
     ///
     /// [`WebCanvasWindowHandle`]: raw_window_handle::WebCanvasWindowHandle
     /// [`WebOffscreenCanvasWindowHandle`]: raw_window_handle::WebOffscreenCanvasWindowHandle
@@ -187,6 +191,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// - On Android, AppKit, DRM/KMS, Redox, UIKit, Wayland and Windows, this is unimplemented.
     /// - On Web, this will fail if the content was supplied by
     ///   a different origin depending on the sites CORS rules.
+    /// - On UEFI, the parts of the surface that are outside of the screen are black.
     pub fn fetch(&mut self) -> Result<Vec<Pixel>, SoftBufferError> {
         self.surface_impl.fetch()
     }
@@ -286,7 +291,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> HasWindowHandle for Surface<D, W> 
 /// Wayland, DRM/KMS, macOS/iOS, X11 with XShm, and Orbital at the window size
 /// can present shared buffers directly. Windows copies pixels using DXGI or GDI.
 /// Android copies RGBA rows into the native window. Web uses canvas image data
-/// and requires an extra staging copy with WebAssembly atomics.
+/// and requires an extra staging copy with WebAssembly atomics. On UEFI, the firmware copies the
+/// damaged pixels to the screen.
 #[derive(Debug)]
 pub struct Buffer<'surface> {
     buffer_impl: BufferDispatch<'surface>,
@@ -379,6 +385,7 @@ impl Buffer<'_> {
     /// - X, when XShm is available
     /// - Win32
     /// - Web
+    /// - UEFI
     ///
     /// Otherwise this is equivalent to [`Self::present`].
     ///
@@ -721,7 +728,7 @@ pub enum AlphaMode {
     ///
     /// ## Platform Dependent Behavior
     ///
-    /// - Android, DRM/KMS, Orbital, Wayland, Windows, X11: Supported.
+    /// - Android, DRM/KMS, Orbital, UEFI, Wayland, Windows, X11: Supported.
     /// - macOS/iOS and Web: Cannot be supported in a zero-copy manner.
     ///
     /// # Example
@@ -776,6 +783,7 @@ pub enum AlphaMode {
     /// - Web: Not yet supported (TODO `ImageBitmap`).
     /// - Android, DRM/KMS, Orbital, Windows and X11: Not supported (yet unknown if they can be, feel
     ///   free to open an issue about it).
+    /// - UEFI: Not supported, there is nothing behind the surface.
     #[doc(alias = "Associated")]
     Premultiplied,
     /// The non-alpha channels are not expected to already be multiplied by the alpha channel;
@@ -790,6 +798,7 @@ pub enum AlphaMode {
     /// - Android, DRM/KMS, Orbital, Wayland, Windows, X11: Not supported (yet unknown if they can
     ///   be, feel free to open an issue about it).
     /// - macOS/iOS: Cannot be supported in a zero-copy manner.
+    /// - UEFI: Not supported, there is nothing behind the surface.
     #[doc(alias = "Straight")]
     #[doc(alias = "Unassociated")]
     #[doc(alias = "Unpremultiplied")]
@@ -857,7 +866,8 @@ fn display_handle_type_name(handle: &RawDisplayHandle) -> &'static str {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+// A UEFI protocol can only be used on the processor that the firmware runs on.
+#[cfg(not(any(target_family = "wasm", target_os = "uefi")))]
 fn __assert_send() {
     fn is_send<T: Send>() {}
     fn is_sync<T: Sync>() {}
