@@ -77,6 +77,9 @@ pub struct Rect {
 pub struct Surface<D, W> {
     /// This is boxed so that `Surface` is the same size on every platform.
     surface_impl: Box<SurfaceDispatch<D, W>>,
+    // How many consecutive frames can still be trusted after an abandoned
+    // buffer, failed present or change in alpha semantics.
+    valid_history: u8,
     /// The current alpha mode that the surface is configured with.
     alpha_mode: AlphaMode,
     _marker: PhantomData<Cell<()>>,
@@ -93,12 +96,13 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     ///   controlled by an `OffscreenCanvas`.
     ///
     /// [`WebCanvasWindowHandle`]: raw_window_handle::WebCanvasWindowHandle
-    /// [`WebOffscreenCanvasWindowHandle`]: raw_window_handle::WebCanvasWindowHandle
+    /// [`WebOffscreenCanvasWindowHandle`]: raw_window_handle::WebOffscreenCanvasWindowHandle
     pub fn new(context: &Context<D>, window: W) -> Result<Self, SoftBufferError> {
         match SurfaceDispatch::new(window, &context.context_impl) {
             Ok(surface_dispatch) => Ok(Self {
                 alpha_mode: AlphaMode::default(),
                 surface_impl: Box::new(surface_dispatch),
+                valid_history: 0,
                 _marker: PhantomData,
             }),
             Err(InitError::Unsupported(window)) => {
@@ -153,8 +157,10 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
         height: NonZeroU32,
         alpha_mode: AlphaMode,
     ) -> Result<(), SoftBufferError> {
-        if u32::MAX / 4 < width.get() {
-            // Stride would be too large.
+        if u32::MAX / 4 < width.get()
+            || u64::from(width.get()) * u64::from(height.get()) > (isize::MAX as u64) / 4
+        {
+            // Neither the byte stride nor a Rust byte slice may overflow.
             return Err(SoftBufferError::SizeOutOfRange { width, height });
         }
 
@@ -164,6 +170,9 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
 
         self.surface_impl.configure(width, height, alpha_mode)?;
 
+        if self.alpha_mode != alpha_mode {
+            self.valid_history = 0;
+        }
         self.alpha_mode = alpha_mode;
 
         Ok(())
@@ -186,7 +195,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// ## Platform Dependent Behavior
     ///
     /// - On X11, the window must be visible.
-    /// - On AppKit, UIKit, Redox and Wayland, this function is unimplemented.
+    /// - On Android, AppKit, DRM/KMS, Redox, UIKit, Wayland and Windows, this is unimplemented.
     /// - On Web, this will fail if the content was supplied by
     ///   a different origin depending on the sites CORS rules.
     pub fn fetch(&mut self) -> Result<Vec<Pixel>, SoftBufferError> {
@@ -204,7 +213,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     ///
     /// - On DRM/KMS, there is no reliable and sound way to wait for the page flip to happen from within
     ///   `softbutter`. Therefore it is the responsibility of the user to wait for the page flip before
-    ///   sending another frame.
+    ///   acquiring another buffer, resizing or dropping the surface.
+    /// - On Apple platforms, retry later if all buffers are still in use by the compositor.
     /// - On Wayland, this fails if the shared memory pool cannot be grown to fit the buffer. The
     ///   buffers of the previous size stay usable.
     pub fn next_buffer(&mut self) -> Result<Buffer<'_>, SoftBufferError> {
@@ -227,7 +237,12 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
             "width * 4 must be less than or equal to stride"
         );
 
+        // Only a successful present restores history. This also covers a
+        // forgotten buffer, without relying on Drop running.
+        let history = std::mem::take(&mut self.valid_history);
         Ok(Buffer {
+            history,
+            valid_history: &mut self.valid_history,
             buffer_impl,
             alpha_mode,
             _marker: PhantomData,
@@ -279,21 +294,15 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> HasWindowHandle for Surface<D, W> 
 ///
 /// # Platform dependent behavior
 ///
-/// No-copy presentation is currently supported on:
-/// - Wayland
-/// - X, when XShm is available
-/// - Win32
-/// - Orbital, when buffer size matches window size
-/// - macOS/iOS
-///
-/// Currently [`Buffer::present`] must block copying image data on:
-/// - Web
-///
-/// Buffer copies an channel swizzling happen on:
-/// - Android
+/// Wayland, DRM/KMS, macOS/iOS, X11 with XShm, and Orbital at the window size
+/// can present shared buffers directly. Windows copies pixels using DXGI or GDI.
+/// Android copies RGBA rows into the native window. Web uses canvas image data
+/// and requires an extra staging copy with WebAssembly atomics.
 #[derive(Debug)]
 pub struct Buffer<'surface> {
     buffer_impl: BufferDispatch<'surface>,
+    history: u8,
+    valid_history: &'surface mut u8,
     alpha_mode: AlphaMode,
     _marker: PhantomData<Cell<()>>,
 }
@@ -336,9 +345,15 @@ impl Buffer<'_> {
     /// before that (for backends using double buffering). If the value is `0`, it is a new
     /// buffer that has unspecified contents.
     ///
-    /// This can be used to update only a portion of the buffer.
+    /// This can be used to update only a portion of the buffer. Dropping a
+    /// buffer without presenting it invalidates the previous frame history.
     pub fn age(&self) -> u8 {
-        self.buffer_impl.age()
+        let age = self.buffer_impl.age();
+        if age <= self.history {
+            age
+        } else {
+            0
+        }
     }
 
     /// Presents buffer to the window.
@@ -402,7 +417,9 @@ impl Buffer<'_> {
             }
         }
 
-        self.buffer_impl.present_with_damage(damage)
+        self.buffer_impl.present_with_damage(damage)?;
+        *self.valid_history = self.history.saturating_add(1);
+        Ok(())
     }
 }
 
@@ -418,8 +435,9 @@ impl Buffer<'_> {
     /// Zero the buffer.
     ///
     /// ```no_run
-    /// # let buffer: softbutter::Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: softbutter::Buffer<'_>) {
     /// buffer.data_u8().fill(0x00);
+    /// # }
     /// ```
     ///
     /// Render to a slice of `[u8; 4]`s. This might be useful for library authors that want to
@@ -434,24 +452,23 @@ impl Buffer<'_> {
     /// }
     ///
     /// // Then we'd convert pixel data as follows:
-    /// # let surface: softbutter::Surface<
-    /// #     std::sync::Arc<dyn raw_window_handle::HasDisplayHandle>,
-    /// #     std::sync::Arc<dyn raw_window_handle::HasWindowHandle>,
-    /// # > = todo!();
+    /// # fn draw<D: raw_window_handle::HasDisplayHandle, W: raw_window_handle::HasWindowHandle>(
+    /// #     mut surface: softbutter::Surface<D, W>,
+    /// # ) {
     /// # let width = std::num::NonZero::new(1).unwrap();
     /// # let height = std::num::NonZero::new(1).unwrap();
     ///
     /// // At surface creation:
     /// if surface.supports_alpha_mode(AlphaMode::Ignored) {
     ///     // Try to use `AlphaMode::Ignored` if possible.
-    ///     surface.configure(width, height, AlphaMode::Ignored);
+    ///     surface.configure(width, height, AlphaMode::Ignored).unwrap();
     /// } else {
     ///     // Fall back to `AlphaMode::Opaque` if not.
-    ///     surface.configure(width, height, AlphaMode::Opaque);
+    ///     surface.configure(width, height, AlphaMode::Opaque).unwrap();
     /// }
     ///
     /// // Each draw:
-    /// let buffer = surface.next_buffer().unwrap();
+    /// let mut buffer = surface.next_buffer().unwrap();
     ///
     /// let width = buffer.width().get();
     /// let height = buffer.height().get();
@@ -491,6 +508,7 @@ impl Buffer<'_> {
     /// }
     ///
     /// buffer.present().unwrap();
+    /// # }
     /// ```
     #[inline]
     pub fn data_u8(&mut self) -> &mut [u8] {
@@ -511,7 +529,7 @@ impl Buffer<'_> {
     /// ```no_run
     /// use softbutter::PixelFormat;
     ///
-    /// # let buffer: softbutter::Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: softbutter::Buffer<'_>) {
     /// for row in buffer.rows_u8() {
     ///     // Ignore remaining pixels, each row should have at least `4` elements.
     ///     let (row, _remainder) = row.as_chunks_mut::<4>();
@@ -526,9 +544,10 @@ impl Buffer<'_> {
     ///         *r = 0xff;
     ///         *b = 0x00;
     ///         *g = 0x00;
-    ///         *a = 0x00;
+    ///         *a = 0xff;
     ///     }
     /// }
+    /// # }
     /// ```
     #[inline]
     pub fn rows_u8(&mut self) -> impl DoubleEndedIterator<Item = &mut [u8]> + ExactSizeIterator {
@@ -552,8 +571,9 @@ impl Buffer<'_> {
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
     /// buffer.pixels().fill(Pixel::new_rgb(0xff, 0x00, 0x00));
+    /// # }
     /// ```
     pub fn pixels(&mut self) -> &mut [Pixel] {
         self.buffer_impl.pixels_mut()
@@ -569,7 +589,7 @@ impl Buffer<'_> {
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
     /// for (y, row) in buffer.pixel_rows().enumerate() {
     ///     if y % 2 == 0 {
     ///         row.fill(Pixel::new_rgb(0xff, 0xff, 0xff));
@@ -577,13 +597,14 @@ impl Buffer<'_> {
     ///         row.fill(Pixel::new_rgb(0x00, 0x00, 0x00));
     ///     }
     /// }
+    /// # }
     /// ```
     ///
     /// Fill a red rectangle while skipping over regions that don't need to be modified.
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
     /// let x = 100;
     /// let y = 200;
     /// let width = 10;
@@ -594,6 +615,7 @@ impl Buffer<'_> {
     ///         *pixel = Pixel::new_rgb(0xff, 0x00, 0x00);
     ///     }
     /// }
+    /// # }
     /// ```
     ///
     /// Iterate over each pixel (similar to what the [`pixels_iter`] method does).
@@ -602,12 +624,14 @@ impl Buffer<'_> {
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
+    /// let width = buffer.width().get() as usize;
     /// for (y, row) in buffer.pixel_rows().enumerate() {
-    ///     for (x, pixel) in row.iter_mut().enumerate() {
+    ///     for (x, pixel) in row[..width].iter_mut().enumerate() {
     ///         *pixel = Pixel::new_rgb((x % 0xff) as u8, (y % 0xff) as u8, 0x00);
     ///     }
     /// }
+    /// # }
     /// ```
     #[inline]
     pub fn pixel_rows(
@@ -620,7 +644,7 @@ impl Buffer<'_> {
         pixels.chunks_mut(pixel_stride)
     }
 
-    /// Iterate over each pixel in the data.
+    /// Iterate over each visible pixel, skipping row padding.
     ///
     /// The returned iterator contains the `x` and `y` coordinates and a mutable reference to the
     /// pixel at that position.
@@ -631,7 +655,7 @@ impl Buffer<'_> {
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
     /// let width = buffer.width().get();
     /// let height = buffer.height().get();
     /// let left = 10;
@@ -640,7 +664,7 @@ impl Buffer<'_> {
     /// let bottom = height.saturating_sub(10);
     ///
     /// for (x, y, pixel) in buffer.pixels_iter() {
-    ///     if (left..=right).contains(&x) && (top..=bottom).contains(&y) {
+    ///     if (left..right).contains(&x) && (top..bottom).contains(&y) {
     ///         // Inside rectangle.
     ///         *pixel = Pixel::new_rgb(0xff, 0x00, 0x00);
     ///     } else {
@@ -648,24 +672,27 @@ impl Buffer<'_> {
     ///         *pixel = Pixel::new_rgb(0x00, 0x00, 0xff);
     ///     };
     /// }
+    /// # }
     /// ```
     ///
     /// Iterate over the pixel data in reverse, and draw a red rectangle in the top-left corner.
     ///
     /// ```no_run
     /// # use softbutter::{Buffer, Pixel};
-    /// # let buffer: Buffer<'_> = unimplemented!();
+    /// # fn draw(mut buffer: Buffer<'_>) {
     /// // Only reverses iteration order, x and y are still relative to the top-left corner.
     /// for (x, y, pixel) in buffer.pixels_iter().rev() {
     ///     if x <= 100 && y <= 100 {
     ///         *pixel = Pixel::new_rgb(0xff, 0x00, 0x00);
     ///     }
     /// }
+    /// # }
     /// ```
     #[inline]
     pub fn pixels_iter(&mut self) -> impl DoubleEndedIterator<Item = (u32, u32, &mut Pixel)> {
-        self.pixel_rows().enumerate().flat_map(|(y, pixels)| {
-            pixels
+        let width = self.width().get() as usize;
+        self.pixel_rows().enumerate().flat_map(move |(y, pixels)| {
+            pixels[..width]
                 .iter_mut()
                 .enumerate()
                 .map(move |(x, pixel)| (x as u32, y as u32, pixel))
@@ -716,10 +743,9 @@ pub enum AlphaMode {
     /// ```no_run
     /// use softbutter::{AlphaMode, Pixel};
     ///
-    /// # let surface: softbutter::Surface<
-    /// #     std::sync::Arc<dyn raw_window_handle::HasDisplayHandle>,
-    /// #     std::sync::Arc<dyn raw_window_handle::HasWindowHandle>,
-    /// # > = todo!();
+    /// # fn draw<D: raw_window_handle::HasDisplayHandle, W: raw_window_handle::HasWindowHandle>(
+    /// #     mut surface: softbutter::Surface<D, W>,
+    /// # ) {
     /// # let width = std::num::NonZero::new(1).unwrap();
     /// # let height = std::num::NonZero::new(1).unwrap();
     ///
@@ -731,7 +757,7 @@ pub enum AlphaMode {
     /// }
     ///
     /// // Each draw:
-    /// let buffer = surface.next_buffer().unwrap();
+    /// let mut buffer = surface.next_buffer().unwrap();
     ///
     /// for row in buffer.pixel_rows() {
     ///     for pixel in row {
@@ -750,17 +776,17 @@ pub enum AlphaMode {
     ///
     /// // Alpha value is ignored, either by compositor or by us above.
     /// buffer.present().unwrap();
+    /// # }
     /// ```
     Ignored,
     /// The non-alpha channels are expected to already have been multiplied by the alpha channel.
     ///
     /// ## Platform Dependent Behavior
     ///
-    /// - Wayland, macOS/iOS and DRM/KMS: Supported.
+    /// - Wayland and macOS/iOS: Supported.
     /// - Web: Not yet supported (TODO `ImageBitmap`).
-    /// - Android, Orbital, Windows and X11: Not supported (yet unknown if they can be, feel
+    /// - Android, DRM/KMS, Orbital, Windows and X11: Not supported (yet unknown if they can be, feel
     ///   free to open an issue about it).
-    /// - macOS/iOS: Not supported (doesn't seem to work with additive values).
     #[doc(alias = "Associated")]
     Premultiplied,
     /// The non-alpha channels are not expected to already be multiplied by the alpha channel;

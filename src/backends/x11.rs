@@ -30,7 +30,7 @@ use std::{
 };
 
 use as_raw_xcb_connection::AsRawXcbConnection;
-use x11rb::connection::{Connection, SequenceNumber};
+use x11rb::connection::{Connection, RequestConnection, SequenceNumber};
 use x11rb::cookie::Cookie;
 use x11rb::errors::{ConnectionError, ReplyError, ReplyOrIdError};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
@@ -176,14 +176,22 @@ struct ShmBuffer {
     /// We can't soundly read from or write to the SHM segment until the X server is done processing the
     /// `shm::PutImage` request. However, the X server handles requests in order, which means that, if
     /// we send a very small request after the `shm::PutImage` request, then the X server will have to
-    /// process that request before it can process the `shm::PutImage` request. Therefore, we can use
+    /// process the `shm::PutImage` request before it can answer the small request. Therefore, we can use
     /// the reply to that small request to determine when the `shm::PutImage` request is done.
     ///
     /// In this case, we use `GetInputFocus` since it is a very small request.
     ///
     /// We store the sequence number instead of the `Cookie` since we cannot hold a self-referential
     /// reference to the `connection` field.
-    done_processing: Option<SequenceNumber>,
+    state: ShmState,
+}
+
+#[derive(Debug)]
+enum ShmState {
+    Idle,
+    // A submission or reply failed. Require a fresh fence before reuse.
+    Submitted,
+    Waiting(SequenceNumber),
 }
 
 impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> for X11Impl<D, W> {
@@ -235,22 +243,6 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             (geometry_token, window_attrs_token)
         };
 
-        // Create a new graphics context to draw to.
-        let gc = display
-            .connection
-            .generate_id()
-            .swbuf_err("Failed to generate GC ID")?;
-        display
-            .connection
-            .create_gc(
-                gc,
-                window,
-                &xproto::CreateGCAux::new().graphics_exposures(0),
-            )
-            .swbuf_err("Failed to send GC creation request")?
-            .check()
-            .swbuf_err("Failed to create GC")?;
-
         // Finish getting the depth of the window.
         let (geometry_reply, visual_id) = {
             let (geometry_token, window_attrs_token) = tokens;
@@ -280,12 +272,28 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             .into());
         }
 
+        // Create a new graphics context to draw to.
+        let gc = display
+            .connection
+            .generate_id()
+            .swbuf_err("Failed to generate GC ID")?;
+        display
+            .connection
+            .create_gc(
+                gc,
+                window,
+                &xproto::CreateGCAux::new().graphics_exposures(0),
+            )
+            .swbuf_err("Failed to send GC creation request")?
+            .check()
+            .swbuf_err("Failed to create GC")?;
+
         // See if SHM is available.
         let buffer = if display.is_shm_available {
             // SHM is available.
             Buffer::Shm(ShmBuffer {
                 seg: None,
-                done_processing: None,
+                state: ShmState::Idle,
             })
         } else {
             // SHM is not available.
@@ -337,8 +345,11 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             height,
         }))?;
 
-        let byte_stride = width.get() * 4;
-        let num_bytes = byte_stride as usize * height.get() as usize;
+        let num_bytes =
+            buffer_size(width.get(), height.get()).ok_or(SoftBufferError::SizeOutOfRange {
+                width: width.into(),
+                height: height.into(),
+            })?;
 
         if self.size != Some((width, height)) {
             self.buffer_presented = false;
@@ -477,79 +488,115 @@ impl BufferInterface for BufferImpl<'_> {
                     )
                 };
 
-                self.connection
-                    .put_image(
-                        xproto::ImageFormat::Z_PIXMAP,
-                        self.window,
-                        self.gc,
-                        surface_width.get(),
-                        surface_height.get(),
-                        0,
-                        0,
-                        0,
-                        self.depth,
-                        data,
-                    )
-                    .map(|c| c.ignore_error())
-                    .push_err()
-                    .swbuf_err("Failed to draw image to window")?;
+                // PutImage has a 24-byte header plus a possible BIG-REQUESTS word.
+                let budget = self.connection.maximum_request_bytes().saturating_sub(28);
+                let stride = usize::from(surface_width.get()) * 4;
+                let rows = budget / stride;
+                // Every chunk needs a signed destination coordinate. Reject
+                // unrepresentable offsets before writing even the first chunk.
+                if rows == 0
+                    || (usize::from(surface_height.get()) - 1) / rows * rows > i16::MAX as usize
+                {
+                    return Err(SoftBufferError::SizeOutOfRange {
+                        width: surface_width.into(),
+                        height: surface_height.into(),
+                    });
+                }
+                // Queue all chunks before checking replies so a split frame
+                // doesn't incur a round trip for every strip.
+                let mut requests = Vec::new();
+                for (i, chunk) in data.chunks(rows * stride).enumerate() {
+                    let y = (i * rows) as i16;
+                    let request = self
+                        .connection
+                        .put_image(
+                            xproto::ImageFormat::Z_PIXMAP,
+                            self.window,
+                            self.gc,
+                            surface_width.get(),
+                            (chunk.len() / stride) as u16,
+                            0,
+                            y,
+                            0,
+                            self.depth,
+                            chunk,
+                        )
+                        .swbuf_err("Failed to send image")?;
+                    if data.len() <= budget {
+                        request
+                            .check()
+                            .swbuf_err("Failed to draw image to window")?;
+                    } else {
+                        requests.push(request);
+                    }
+                }
+                for request in requests.into_iter().rev() {
+                    request
+                        .check()
+                        .swbuf_err("Failed to draw image to window")?;
+                }
             }
 
             Buffer::Shm(ref mut shm) => {
-                // If the X server is still processing the last image, wait for it to finish.
-                // SAFETY: We know that we called finish_wait() before this.
-                // Put the image into the window.
                 if let Some((_, segment_id)) = shm.seg {
-                    damage
-                        .iter()
-                        .try_for_each(|rect| {
-                            let rect = util::clamp_rect(
-                                *rect,
-                                surface_width.into(),
-                                surface_height.into(),
-                            );
-                            let src_x = util::to_u16_saturating(rect.x);
-                            let src_y = util::to_u16_saturating(rect.y);
-                            let dst_x = util::to_i16_saturating(rect.x);
-                            let dst_y = util::to_i16_saturating(rect.y);
-                            let width = util::to_u16_saturating(rect.width.get());
-                            let height = util::to_u16_saturating(rect.height.get());
-
-                            self.connection
-                                .shm_put_image(
-                                    self.window,
-                                    self.gc,
-                                    surface_width.get(),
-                                    surface_height.get(),
-                                    src_x,
-                                    src_y,
-                                    width,
-                                    height,
-                                    dst_x,
-                                    dst_y,
-                                    self.depth,
-                                    xproto::ImageFormat::Z_PIXMAP.into(),
-                                    false,
-                                    segment_id,
-                                    0,
-                                )
-                                .push_err()
-                                .map(|c| c.ignore_error())
-                                .swbuf_err("Failed to draw image to window")
-                        })
-                        .and_then(|()| {
-                            // Send a short request to act as a notification for when the X server is done processing the image.
-                            shm.begin_wait(self.connection)
-                                .swbuf_err("Failed to draw image to window")
-                        })?;
+                    let mut submitted = false;
+                    for rect in damage.iter().filter_map(|rect| {
+                        util::clamp_rect(*rect, surface_width.into(), surface_height.into())
+                    }) {
+                        // A signed destination can't represent the full range of
+                        // the source. Expand damage left/up to keep it aligned.
+                        let x = rect.x.min(i16::MAX as u32);
+                        let y = rect.y.min(i16::MAX as u32);
+                        let src_x = x as u16;
+                        let src_y = y as u16;
+                        let dst_x = x as i16;
+                        let dst_y = y as i16;
+                        let width = (rect.x + rect.width.get() - x) as u16;
+                        let height = (rect.y + rect.height.get() - y) as u16;
+                        shm.state = ShmState::Submitted;
+                        submitted = true;
+                        self.connection
+                            .shm_put_image(
+                                self.window,
+                                self.gc,
+                                surface_width.get(),
+                                surface_height.get(),
+                                src_x,
+                                src_y,
+                                width,
+                                height,
+                                dst_x,
+                                dst_y,
+                                self.depth,
+                                xproto::ImageFormat::Z_PIXMAP.into(),
+                                false,
+                                segment_id,
+                                0,
+                            )
+                            .swbuf_err("Failed to draw image to window")?
+                            .ignore_error();
+                    }
+                    if submitted {
+                        shm.begin_wait(self.connection)
+                            .swbuf_err("Failed to fence X11 frame")?;
+                    }
                 }
             }
         }
 
+        // A private XCB connection may never be flushed by the windowing library.
+        self.connection
+            .flush()
+            .swbuf_err("Failed to flush X11 frame")?;
         *self.buffer_presented = true;
 
         Ok(())
     }
+}
+
+fn buffer_size(width: u16, height: u16) -> Option<usize> {
+    let bytes = (width as usize * 4).checked_mul(height as usize)?;
+    (bytes <= isize::MAX as usize).then_some(bytes)
 }
 
 impl Buffer {
@@ -558,7 +605,11 @@ impl Buffer {
         match self {
             Buffer::Shm(ref mut shm) => shm.alloc_segment(conn, num_bytes),
             Buffer::Wire(wire) => {
-                wire.resize(num_bytes / size_of::<Pixel>(), Pixel::INIT);
+                let pixels = num_bytes / size_of::<Pixel>();
+                wire.0
+                    .try_reserve(pixels.saturating_sub(wire.len()))
+                    .map_err(io::Error::other)?;
+                wire.resize(pixels, Pixel::INIT);
                 Ok(())
             }
         }
@@ -596,7 +647,10 @@ impl ShmBuffer {
         buffer_size: usize,
     ) -> Result<(), PushBufferError> {
         // Round the size up to the next power of two to prevent frequent reallocations.
-        let size = buffer_size.next_power_of_two();
+        let size = buffer_size
+            .checked_next_power_of_two()
+            .filter(|&n| n <= isize::MAX as usize)
+            .unwrap_or(buffer_size);
 
         // Get the size of the segment currently in use.
         let needs_realloc = match self.seg {
@@ -649,17 +703,19 @@ impl ShmBuffer {
         conn: &impl Connection,
         seg: ShmSegment,
     ) -> Result<(), PushBufferError> {
+        self.finish_wait(conn)?;
         // Register the guard.
         let new_id = conn.generate_id()?;
-        conn.shm_attach_fd(new_id, seg.as_fd().try_clone_to_owned().unwrap(), true)?
-            .ignore_error();
+        conn.shm_attach_fd(new_id, seg.as_fd().try_clone_to_owned()?, true)?
+            .check()?;
 
         // Take out the old one and detach it.
         if let Some((old_seg, old_id)) = self.seg.replace((seg, new_id)) {
-            // Wait for the old segment to finish processing.
-            self.finish_wait(conn)?;
-
-            conn.shm_detach(old_id)?.ignore_error();
+            // The new segment is already active. Cleanup must not roll
+            // back just the configured dimensions on a broken connection.
+            if let Ok(cookie) = conn.shm_detach(old_id) {
+                cookie.ignore_error();
+            }
 
             // Drop the old segment.
             drop(old_seg);
@@ -670,18 +726,25 @@ impl ShmBuffer {
 
     /// Begin waiting for the SHM processing to finish.
     fn begin_wait(&mut self, c: &impl Connection) -> Result<(), PushBufferError> {
-        let cookie = c.get_input_focus()?.sequence_number();
-        let old_cookie = self.done_processing.replace(cookie);
-        debug_assert!(old_cookie.is_none());
+        // Dropping the original cookie queues its reply for disposal by
+        // x11rb's event poller. Transfer that responsibility to finish_wait
+        // instead. It reconstructs the cookie exactly once, including on drop.
+        let cookie = mem::ManuallyDrop::new(c.get_input_focus()?).sequence_number();
+        self.state = ShmState::Waiting(cookie);
         Ok(())
     }
 
     /// Wait for the SHM processing to finish.
     fn finish_wait(&mut self, c: &impl Connection) -> Result<(), PushBufferError> {
-        if let Some(done_processing) = self.done_processing.take() {
+        if matches!(self.state, ShmState::Submitted) {
+            self.begin_wait(c)?;
+        }
+        if let ShmState::Waiting(done_processing) = self.state {
+            self.state = ShmState::Submitted;
             // Cast to a cookie and wait on it.
             let cookie = Cookie::<_, xproto::GetInputFocusReply>::new(c, done_processing);
             cookie.reply()?;
+            self.state = ShmState::Idle;
         }
 
         Ok(())
@@ -799,6 +862,7 @@ impl<D: ?Sized, W> Drop for X11Impl<D, W> {
         if let Ok(token) = self.display.connection.free_gc(self.gc) {
             token.ignore_error();
         }
+        let _ = self.display.connection.flush();
     }
 }
 
@@ -855,7 +919,10 @@ fn is_shm_available(c: &impl Connection) -> bool {
     };
 
     let (attach, detach) = {
-        let attach = c.shm_attach_fd(seg_id, seg.as_fd().try_clone_to_owned().unwrap(), false);
+        let Ok(fd) = seg.as_fd().try_clone_to_owned() else {
+            return false;
+        };
+        let attach = c.shm_attach_fd(seg_id, fd, false);
         let detach = c.shm_detach(seg_id);
 
         match (attach, detach) {
@@ -975,13 +1042,15 @@ impl From<io::Error> for PushBufferError {
     }
 }
 
-/// Convenient wrapper to cast errors into PushBufferError.
-trait PushResultExt<T, E> {
-    fn push_err(self) -> Result<T, PushBufferError>;
-}
-
-impl<T, E: Into<PushBufferError>> PushResultExt<T, E> for Result<T, E> {
-    fn push_err(self) -> Result<T, PushBufferError> {
-        self.map_err(Into::into)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wide_buffers_use_full_byte_stride() {
+        for w in [16_383, 16_384, 16_385, u16::MAX] {
+            assert_eq!(buffer_size(w, 2), Some(usize::from(w) * 8));
+        }
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(buffer_size(u16::MAX, u16::MAX), None);
     }
 }

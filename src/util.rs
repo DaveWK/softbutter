@@ -9,7 +9,7 @@ use std::ops;
 use crate::{Pixel, Rect};
 
 /// Calculates the smallest `Rect` necessary to represent all damaged `Rect`s.
-pub(crate) fn union_damage(damage: &[Rect]) -> Option<Rect> {
+pub(crate) fn union_damage(damage: &[Rect], width: NonZeroU32, height: NonZeroU32) -> Option<Rect> {
     struct Region {
         left: u32,
         top: u32,
@@ -19,6 +19,7 @@ pub(crate) fn union_damage(damage: &[Rect]) -> Option<Rect> {
 
     let region = damage
         .iter()
+        .filter_map(|rect| clamp_rect(*rect, width, height))
         .map(|rect| Region {
             left: rect.x,
             top: rect.y,
@@ -44,19 +45,19 @@ pub(crate) fn union_damage(damage: &[Rect]) -> Option<Rect> {
 }
 
 /// Clamp the damage rectangle to be within the given bounds.
-pub(crate) fn clamp_rect(rect: Rect, width: NonZeroU32, height: NonZeroU32) -> Rect {
+pub(crate) fn clamp_rect(rect: Rect, width: NonZeroU32, height: NonZeroU32) -> Option<Rect> {
     // The positions of the edges of the rectangle.
     let left = rect.x.min(width.get());
     let top = rect.y.min(height.get());
     let right = rect.x.saturating_add(rect.width.get()).min(width.get());
     let bottom = rect.y.saturating_add(rect.height.get()).min(height.get());
 
-    Rect {
+    Some(Rect {
         x: left,
         y: top,
-        width: NonZeroU32::new(right - left).expect("rect ended up being zero-sized"),
-        height: NonZeroU32::new(bottom - top).expect("rect ended up being zero-sized"),
-    }
+        width: NonZeroU32::new(right - left)?,
+        height: NonZeroU32::new(bottom - top)?,
+    })
 }
 
 /// A wrapper around a `Vec` of pixels that doesn't print the whole buffer on `Debug`.
@@ -119,4 +120,25 @@ pub(crate) fn checked_byte_stride(width: u32) -> Option<u32> {
     // `byte_stride` counts in bits, and adds less than 64 of them.
     width.checked_mul(32)?.checked_add(64)?;
     Some(byte_stride(width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn damage_intersection() {
+        let n = |v| NonZeroU32::new(v).unwrap();
+        let rect = |x, y| Rect {
+            x,
+            y,
+            width: NonZeroU32::MAX,
+            height: NonZeroU32::MAX,
+        };
+        for (x, y) in [(3, 0), (0, 2), (u32::MAX, u32::MAX)] {
+            assert!(clamp_rect(rect(x, y), n(3), n(2)).is_none());
+        }
+        let r = union_damage(&[rect(2, 1), rect(3, 0)], n(3), n(2)).unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (2, 1, n(1), n(1)));
+        assert!(union_damage(&[], n(3), n(2)).is_none());
+    }
 }

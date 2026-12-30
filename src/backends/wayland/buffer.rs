@@ -21,19 +21,19 @@ use crate::Pixel;
 use crate::SoftBufferError;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn create_memfile() -> File {
+fn create_memfile() -> Result<File, SoftBufferError> {
     use rustix::fs::{MemfdFlags, SealFlags};
 
     let name = unsafe { CStr::from_bytes_with_nul_unchecked("softbutter\0".as_bytes()) };
     let fd = rustix::fs::memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
-        .expect("Failed to create memfd to store buffer.");
+        .swbuf_err("Failed to create memfd to store buffer")?;
     rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::SEAL)
-        .expect("Failed to seal memfd.");
-    File::from(fd)
+        .swbuf_err("Failed to seal memfd")?;
+    Ok(File::from(fd))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-fn create_memfile() -> File {
+fn create_memfile() -> Result<File, SoftBufferError> {
     use rustix::{fs::Mode, io::Errno, shm::OFlags};
     use std::iter;
 
@@ -53,13 +53,13 @@ fn create_memfile() -> File {
             Mode::RWXU,
         );
         if !matches!(fd, Err(Errno::EXIST)) {
-            let fd = fd.expect("Failed to create POSIX shm to store buffer.");
+            let fd = fd.swbuf_err("Failed to create POSIX shm to store buffer")?;
             let _ = rustix::shm::unlink(name);
-            return File::from(fd);
+            return Ok(File::from(fd));
         }
     }
 
-    panic!("Failed to generate non-existent shm name")
+    None.swbuf_err("Failed to generate non-existent shm name")
 }
 
 // Round size to use for pool for given dimensions, rounding up to power of 2.
@@ -73,17 +73,13 @@ pub(super) fn get_pool_size(width: i32, height: i32) -> Option<i32> {
     i32::try_from(size).ok()
 }
 
-unsafe fn map_file(file: &File) -> MmapMut {
-    unsafe { MmapMut::map_mut(file.as_raw_fd()).expect("Failed to map shared memory") }
-}
-
 /// Grow the file to the given size, then map it.
 fn grow_and_map(file: &File, size: i32) -> Result<MmapMut, SoftBufferError> {
     file.set_len(size as u64)
         .swbuf_err("Failed to set the size of the shared memory file")?;
     // SAFETY: The file has just been grown to `size` bytes, and this module only ever grows
     // it, so the mapping stays valid for as long as it is used.
-    Ok(unsafe { map_file(file) })
+    unsafe { MmapMut::map_mut(file.as_raw_fd()) }.swbuf_err("Failed to map shared memory")
 }
 
 #[derive(Debug)]
@@ -113,7 +109,7 @@ impl WaylandBuffer {
         let pool_size = get_pool_size(width, height).swbuf_err("Buffer size is too large")?;
 
         // Create an `mmap` shared memory
-        let tempfile = create_memfile();
+        let tempfile = create_memfile()?;
         let map = grow_and_map(&tempfile, pool_size)?;
 
         // Create wayland shm pool and buffer

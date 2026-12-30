@@ -81,16 +81,19 @@ pub(crate) struct KmsImpl<D: ?Sized, W: ?Sized> {
     crtc: crtc::Info,
 
     /// The dumb buffer we're using as a buffer.
-    buffer: Option<Buffers>,
+    buffer: Option<Buffers<D>>,
+    // Keep the previous scanout alive until the replacement flip completes.
+    retired: Option<Buffers<D>>,
+    dirty: Option<Vec<ClipRect>>,
 
     /// Window handle that we are keeping around.
     window_handle: W,
 }
 
 #[derive(Debug)]
-struct Buffers {
+struct Buffers<D: ?Sized> {
     /// The involved set of buffers.
-    buffers: [SharedBuffer; 2],
+    buffers: [SharedBuffer<D>; 2],
 
     /// Whether to use the first buffer or the second buffer as the front buffer.
     first_is_front: bool,
@@ -98,7 +101,10 @@ struct Buffers {
 
 /// The buffer implementation.
 pub(crate) struct BufferImpl<'surface> {
-    /// The mapping of the dump buffer.
+    stride: NonZeroU32,
+    len: usize,
+    dirty: &'surface mut Option<Vec<ClipRect>>,
+    /// The mapping of the dumb buffer.
     mapping: DumbMapping<'surface>,
 
     /// The framebuffer object of the current front buffer.
@@ -132,7 +138,8 @@ impl fmt::Debug for BufferImpl<'_> {
 
 /// The combined frame buffer and dumb buffer.
 #[derive(Debug)]
-struct SharedBuffer {
+struct SharedBuffer<D: ?Sized> {
+    display: Arc<KmsDisplayImpl<D>>,
     /// The frame buffer.
     fb: framebuffer::Handle,
 
@@ -216,6 +223,8 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             connectors,
             display: display.clone(),
             buffer: None,
+            retired: None,
+            dirty: Some(Vec::new()),
             window_handle: window,
         })
     }
@@ -227,10 +236,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
 
     #[inline]
     fn supports_alpha_mode(&self, alpha_mode: AlphaMode) -> bool {
-        matches!(
-            alpha_mode,
-            AlphaMode::Opaque | AlphaMode::Ignored | AlphaMode::Premultiplied
-        )
+        matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Ignored)
     }
 
     fn configure(
@@ -249,14 +255,18 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
 
         let format = match alpha_mode {
             AlphaMode::Opaque | AlphaMode::Ignored => DrmFourcc::Xrgb8888,
-            AlphaMode::Premultiplied => DrmFourcc::Argb8888,
-            AlphaMode::Postmultiplied => unreachable!("unsupported alpha format"),
+            AlphaMode::Premultiplied | AlphaMode::Postmultiplied => {
+                unreachable!("unsupported alpha format")
+            }
         };
 
         // Create a new buffer set.
         let front_buffer = SharedBuffer::new(&self.display, width, height, format)?;
         let back_buffer = SharedBuffer::new(&self.display, width, height, format)?;
 
+        if let Some(old) = self.buffer.take().filter(Buffers::presented) {
+            self.retired = Some(old);
+        }
         self.buffer = Some(Buffers {
             first_is_front: true,
             buffers: [front_buffer, back_buffer],
@@ -278,6 +288,10 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
             .as_mut()
             .expect("Must set size of surface before calling `next_buffer()`");
 
+        // The caller waits for the page flip before acquiring again.
+        if set.presented() {
+            self.retired = None;
+        }
         let size = set.size();
 
         let [first_buffer, second_buffer] = &mut set.buffers;
@@ -291,13 +305,22 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
         let front_age = &mut front_buffer.age;
         let back_age = &mut back_buffer.age;
 
+        let pitch = front_buffer.db.pitch();
         let mapping = self
             .display
             .device
             .map_dumb_buffer(&mut front_buffer.db)
             .swbuf_err("failed to map dumb buffer")?;
 
+        let (stride, len) =
+            layout(size, pitch, mapping.len()).ok_or(SoftBufferError::SizeOutOfRange {
+                width: size.0,
+                height: size.1,
+            })?;
         Ok(BufferImpl {
+            stride,
+            len,
+            dirty: &mut self.dirty,
             mapping,
             size,
             first_is_front: &mut set.first_is_front,
@@ -328,7 +351,7 @@ impl<D: ?Sized, W: ?Sized> Drop for KmsImpl<D, W> {
 
 impl BufferInterface for BufferImpl<'_> {
     fn byte_stride(&self) -> NonZeroU32 {
-        NonZeroU32::new(self.width().get() * 4).unwrap()
+        self.stride
     }
 
     fn width(&self) -> NonZeroU32 {
@@ -342,11 +365,9 @@ impl BufferInterface for BufferImpl<'_> {
     #[inline]
     fn pixels_mut(&mut self) -> &mut [Pixel] {
         let ptr = self.mapping.as_mut_ptr().cast::<Pixel>();
-        let len = self.mapping.len() / size_of::<Pixel>();
-        debug_assert_eq!(self.mapping.len() % size_of::<Pixel>(), 0);
         // SAFETY: `&mut [u8]` can be reinterpreted as `&mut [Pixel]`, assuming that the allocation
         // is aligned to at least a multiple of 4 bytes.
-        unsafe { slice::from_raw_parts_mut(ptr, len) }
+        unsafe { slice::from_raw_parts_mut(ptr, self.len) }
     }
 
     #[inline]
@@ -356,32 +377,34 @@ impl BufferInterface for BufferImpl<'_> {
 
     #[inline]
     fn present_with_damage(self, damage: &[crate::Rect]) -> Result<(), SoftBufferError> {
-        let rectangles: Vec<_> = damage
-            .iter()
-            .map(|rect| {
-                ClipRect::new(
-                    util::to_u16_saturating(rect.x),
-                    util::to_u16_saturating(rect.y),
-                    util::to_u16_saturating(rect.x.saturating_add(rect.width.get())),
-                    util::to_u16_saturating(rect.y.saturating_add(rect.height.get())),
-                )
-            })
-            .collect();
-
-        // Dirty the framebuffer with out damage rectangles.
-        //
-        // Some drivers don't support this, so we just ignore the `ENOSYS` error.
-        // TODO: It would be nice to not have to heap-allocate the above rectangles if we know that
-        // this is going to fail. Low hanging fruit PR: add a flag that's set to false if this
-        // returns `ENOSYS` and check that before allocating the above and running this.
-        match self.device.dirty_framebuffer(self.front_fb, &rectangles) {
-            Ok(()) => {}
-            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOSYS.raw_os_error()) => {}
-            Err(e) => {
-                return Err(SoftBufferError::PlatformError(
-                    Some("failed to dirty framebuffer".into()),
-                    Some(e.into()),
-                ));
+        if let Some(rectangles) = self.dirty {
+            rectangles.clear();
+            rectangles.extend(
+                damage
+                    .iter()
+                    .filter_map(|rect| util::clamp_rect(*rect, self.size.0, self.size.1))
+                    .map(|rect| {
+                        ClipRect::new(
+                            util::to_u16_saturating(rect.x),
+                            util::to_u16_saturating(rect.y),
+                            util::to_u16_saturating(rect.x + rect.width.get()),
+                            util::to_u16_saturating(rect.y + rect.height.get()),
+                        )
+                    }),
+            );
+            if !rectangles.is_empty() {
+                match self.device.dirty_framebuffer(self.front_fb, rectangles) {
+                    Ok(()) => {}
+                    Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOSYS.raw_os_error()) => {
+                        *self.dirty = None;
+                    }
+                    Err(e) => {
+                        return Err(SoftBufferError::PlatformError(
+                            Some("failed to dirty framebuffer".into()),
+                            Some(e.into()),
+                        ))
+                    }
+                }
             }
         }
 
@@ -404,10 +427,44 @@ impl BufferInterface for BufferImpl<'_> {
     }
 }
 
-impl SharedBuffer {
+fn layout(
+    (width, height): (NonZeroU32, NonZeroU32),
+    pitch: u32,
+    bytes: usize,
+) -> Option<(NonZeroU32, usize)> {
+    let stride = NonZeroU32::new(pitch)?;
+    let len = (pitch as usize).checked_mul(height.get() as usize)?;
+    if pitch < width.get().checked_mul(4)?
+        || pitch % 4 != 0
+        || len > bytes
+        || len > isize::MAX as usize
+    {
+        return None;
+    }
+    Some((stride, len / size_of::<Pixel>()))
+}
+
+#[test]
+fn padded_mapping() {
+    let size = (3.try_into().unwrap(), 2.try_into().unwrap());
+    assert_eq!(layout(size, 64, 4096), Some((64.try_into().unwrap(), 32)));
+    assert_eq!(layout(size, 64, 127), None);
+    assert_eq!(layout(size, 8, 4096), None);
+    assert_eq!(layout(size, 13, 4096), None);
+    assert_eq!(layout((NonZeroU32::MAX, size.1), 64, 4096), None);
+}
+
+impl<D: ?Sized> Drop for SharedBuffer<D> {
+    fn drop(&mut self) {
+        let _ = self.display.device.destroy_framebuffer(self.fb);
+        let _ = self.display.device.destroy_dumb_buffer(self.db);
+    }
+}
+
+impl<D: ?Sized> SharedBuffer<D> {
     /// Create a new buffer set.
-    pub(crate) fn new<D: ?Sized>(
-        display: &KmsDisplayImpl<D>,
+    pub(crate) fn new(
+        display: &Arc<KmsDisplayImpl<D>>,
         width: NonZeroU32,
         height: NonZeroU32,
         format: DrmFourcc,
@@ -419,9 +476,17 @@ impl SharedBuffer {
         let fb = display
             .device
             .add_framebuffer(&db, 24, 32)
+            .inspect_err(|_| {
+                let _ = display.device.destroy_dumb_buffer(db);
+            })
             .swbuf_err("failed to add framebuffer")?;
 
-        Ok(SharedBuffer { fb, db, age: 0 })
+        Ok(SharedBuffer {
+            display: display.clone(),
+            fb,
+            db,
+            age: 0,
+        })
     }
 
     /// Get the size of this buffer.
@@ -434,7 +499,11 @@ impl SharedBuffer {
     }
 }
 
-impl Buffers {
+impl<D: ?Sized> Buffers<D> {
+    fn presented(&self) -> bool {
+        self.buffers.iter().any(|buffer| buffer.age != 0)
+    }
+
     /// Get the size of this buffer.
     pub(crate) fn size(&self) -> (NonZeroU32, NonZeroU32) {
         self.buffers[0].size()

@@ -106,23 +106,23 @@
 /// }
 ///
 /// let pixel = Pixel::new_rgba(25, 50, 100, 50);
-/// let unpremultiplied_pixe = Pixel {
+/// let unpremultiplied_pixel = Pixel {
 ///     r: unpremultiply(pixel.r, pixel.a),
 ///     g: unpremultiply(pixel.g, pixel.a),
 ///     b: unpremultiply(pixel.b, pixel.a),
 ///     a: pixel.a,
 /// };
-/// assert_eq!(unpremultiplied_pixe, Pixel::new_rgba(128, 255, 255, 50));
+/// assert_eq!(unpremultiplied_pixel, Pixel::new_rgba(128, 255, 255, 50));
 /// ```
 #[repr(C)]
 #[repr(align(4))] // Help the compiler to see that this is a u32
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Pixel {
     #[cfg_attr(docsrs, doc(auto_cfg = false))]
-    #[cfg(any(doc, target_family = "wasm", target_os = "android"))]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     /// The red component.
     pub r: u8,
-    #[cfg(not(any(doc, target_family = "wasm", target_os = "android")))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     /// The blue component.
     pub b: u8,
 
@@ -130,10 +130,10 @@ pub struct Pixel {
     pub g: u8,
 
     #[cfg_attr(docsrs, doc(auto_cfg = false))]
-    #[cfg(any(doc, target_family = "wasm", target_os = "android"))]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     /// The blue component.
     pub b: u8,
-    #[cfg(not(any(doc, target_family = "wasm", target_os = "android")))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     /// The red component.
     pub r: u8,
 

@@ -46,7 +46,6 @@ pub struct Presenter {
 // used by two threads at once, which can't happen, as the surface isn't `Sync`.
 unsafe impl Send for Presenter {}
 
-#[derive(Debug)]
 struct Frame {
     /// The texture that holds the frame. The CPU draws into it while it's mapped.
     staging: Com<IUnknownVtbl>,
@@ -57,6 +56,17 @@ struct Frame {
     presented: bool,
     /// The swap chain's buffers may not hold the last frame, so the next present copies all of it.
     present_whole_frame: bool,
+    dirty: Vec<RECT>,
+}
+
+impl fmt::Debug for Frame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("presented", &self.presented)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -168,6 +178,7 @@ impl Presenter {
             mapping: None,
             presented: false,
             present_whole_frame: true,
+            dirty: Vec::new(),
         });
         Ok(())
     }
@@ -285,7 +296,11 @@ impl Presenter {
         let byte_stride = mapped.RowPitch as usize;
         let fits = byte_stride >= frame.width.get() as usize * 4
             && byte_stride.is_multiple_of(4)
-            && mapped.DepthPitch as usize >= byte_stride * frame.height.get() as usize
+            && byte_stride
+                .checked_mul(frame.height.get() as usize)
+                .is_some_and(|bytes| {
+                    bytes <= isize::MAX as usize && bytes <= mapped.DepthPitch as usize
+                })
             && (mapped.pData as usize).is_multiple_of(mem::align_of::<Pixel>());
         match (
             NonNull::new(mapped.pData.cast()),
@@ -356,18 +371,26 @@ impl Presenter {
         let swap_chain = self.swap_chain.as_ref().unwrap();
         let (width, height) = (frame.width.get(), frame.height.get());
 
-        let mut dirty: Vec<RECT> = if frame.present_whole_frame {
-            vec![RECT {
-                left: 0,
-                top: 0,
-                right: width as i32,
-                bottom: height as i32,
-            }]
+        let mut single = [RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        }];
+        let dirty: &mut [RECT] = if frame.present_whole_frame {
+            &mut single
+        } else if let [rect] = damage {
+            let Some(rect) = clip(rect, width, height) else {
+                return Ok(());
+            };
+            single[0] = rect;
+            &mut single
         } else {
-            damage
-                .iter()
-                .filter_map(|rect| clip(rect, width, height))
-                .collect()
+            frame.dirty.clear();
+            frame
+                .dirty
+                .extend(damage.iter().filter_map(|rect| clip(rect, width, height)));
+            &mut frame.dirty
         };
         if dirty.is_empty() {
             return Ok(());
@@ -384,7 +407,7 @@ impl Presenter {
         };
         check(result, "failed to get the swap chain's back buffer")?;
         let back_buffer = unsafe { Com::<IUnknownVtbl>::new(back_buffer) }?;
-        for rect in &dirty {
+        for rect in dirty.iter() {
             let source = D3D11_BOX {
                 left: rect.left as u32,
                 top: rect.top as u32,

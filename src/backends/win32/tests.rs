@@ -61,6 +61,7 @@ fn gdi_presents_damage() {
 /// With two buffers, each partial present lands on the buffer before the previous one, so the
 /// window only shows the right frame if the previous frame's damage reached it too.
 fn presents_damage(window: &Window, surface: &mut Surface<&Window, &Window>) {
+    let dxgi = matches!(presenter(surface), Presenter::Dxgi(_));
     let mut expected = Frame::new(WIDTH, HEIGHT, RED);
     surface
         .resize(
@@ -74,7 +75,18 @@ fn presents_damage(window: &Window, surface: &mut Surface<&Window, &Window>) {
     buffer.present().unwrap();
     window.assert_shows(&expected);
 
-    let frames: [&[(Rect, u32)]; 6] = [
+    assert_eq!(matches!(presenter(surface), Presenter::Dxgi(_)), dxgi);
+    {
+        let mut abandoned = surface.next_buffer().unwrap();
+        abandoned.pixels()[0] = Pixel::new_rgb(0, 0, 0);
+    }
+    let mut buffer = surface.next_buffer().unwrap();
+    assert_eq!(buffer.age(), 0);
+    expected.draw_into(&mut buffer);
+    buffer.present().unwrap();
+
+    let frames: [&[(Rect, u32)]; 7] = [
+        &[(rect(WIDTH, 0, 1, 1), RED), (rect(0, HEIGHT, 1, 1), BLUE)],
         &[(rect(20, 20, 50, 40), BLUE)],
         &[(rect(110, 70, 60, 50), GREEN)],
         &[(rect(40, 40, 90, 60), YELLOW)],
@@ -140,6 +152,8 @@ fn dxgi_presents_from_another_thread() {
     let surface = finished
         .recv_timeout(Duration::from_secs(10))
         .expect("presenting from another thread blocked");
+    let mut surface = surface;
+    assert!(matches!(presenter(&mut surface), Presenter::Dxgi(_)));
     window.assert_shows(&expected);
     // The window shows the swap chain only while it exists.
     drop(surface);
@@ -165,6 +179,7 @@ fn dxgi_presents_to_a_minimized_window() {
     buffer.present().unwrap();
     window.assert_shows(&expected);
 
+    assert!(matches!(presenter(&mut surface), Presenter::Dxgi(_)));
     unsafe { wm::ShowWindow(window.0, wm::SW_MINIMIZE) };
     pump();
     // On another thread, so that a present that waits for the window fails the test.
@@ -437,5 +452,75 @@ fn pump() {
             wm::TranslateMessage(&message);
             wm::DispatchMessageW(&message);
         }
+    }
+}
+
+#[test]
+fn gdi_releases_resized_bitmaps() {
+    let window = Window::new();
+    let context = Context::new(&window).unwrap();
+    let mut surface = Surface::new(&context, &window).unwrap();
+    *presenter(&mut surface) = Presenter::Gdi(GdiPresenter::new(window.0).unwrap());
+    let mut old = None;
+    for width in 20..84 {
+        surface
+            .resize(
+                NonZeroU32::new(width).unwrap(),
+                NonZeroU32::new(40).unwrap(),
+            )
+            .unwrap();
+        if let Some(bitmap) = old {
+            // Drain deferred GDI operations before checking the old handle.
+            assert_ne!(unsafe { Gdi::GdiFlush() }, 0);
+            // GetObjectType can still identify the type encoded in a stale
+            // handle. Ask for the bitmap itself to test its lifetime.
+            let mut info = mem::MaybeUninit::<Gdi::BITMAP>::uninit();
+            assert_eq!(
+                unsafe {
+                    Gdi::GetObjectW(
+                        bitmap,
+                        mem::size_of::<Gdi::BITMAP>() as i32,
+                        info.as_mut_ptr().cast(),
+                    )
+                },
+                0
+            );
+        }
+        let Presenter::Gdi(gdi) = presenter(&mut surface) else {
+            unreachable!()
+        };
+        old = Some(gdi.buffer.as_ref().unwrap().bitmap);
+    }
+}
+
+/// Exercise both presenters without requiring DWM screen readback.
+#[test]
+fn present_and_reacquire() {
+    for dxgi in [true, false] {
+        let window = Window::new();
+        let context = Context::new(&window).unwrap();
+        let mut surface = Surface::new(&context, &window).unwrap();
+        if !dxgi {
+            *presenter(&mut surface) = Presenter::Gdi(GdiPresenter::new(window.0).unwrap());
+        }
+        let (w, h) = (NonZeroU32::new(101).unwrap(), NonZeroU32::new(73).unwrap());
+        surface.resize(w, h).unwrap();
+        let mut buffer = surface.next_buffer().unwrap();
+        let pixel = Pixel::new_rgb(20, 30, 40);
+        buffer.pixels().fill(pixel);
+        buffer.present().unwrap();
+        assert_eq!(matches!(presenter(&mut surface), Presenter::Dxgi(_)), dxgi);
+        let mut buffer = surface.next_buffer().unwrap();
+        assert_eq!(buffer.age(), 1);
+        assert_eq!(buffer.pixels_iter().count(), 101 * 73);
+        assert_eq!(buffer.pixels()[0], pixel);
+        buffer
+            .present_with_damage(&[rect(0, 0, 1, 1), rect(101, 0, 1, 1)])
+            .unwrap();
+        {
+            let mut buffer = surface.next_buffer().unwrap();
+            buffer.pixels()[0] = Pixel::default();
+        }
+        assert_eq!(surface.next_buffer().unwrap().age(), 0);
     }
 }

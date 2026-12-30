@@ -1,5 +1,5 @@
 //! Softbutter implementation using CoreGraphics.
-use crate::error::InitError;
+use crate::error::{InitError, SwResultExt};
 use crate::{backend_interface::*, AlphaMode};
 use crate::{Pixel, Rect, SoftBufferError};
 use objc2::rc::Retained;
@@ -298,9 +298,9 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         //
         // TODO: Would it ever make sense to control this so it's just double-buffered?
         let buffers = vec![
-            Buffer::new(&properties),
-            Buffer::new(&properties),
-            Buffer::new(&properties),
+            Buffer::new(&properties)?,
+            Buffer::new(&properties)?,
+            Buffer::new(&properties)?,
         ];
         for buffer in &buffers {
             buffer.set_color_space(&color_space);
@@ -343,7 +343,6 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
                 unreachable!("unsupported alpha mode")
             }
         };
-        self.layer.setOpaque(opaque);
         // TODO: Set opaque-ness on root layer too? Is that our responsibility, or Winit's?
         // self.root_layer.setOpaque(opaque);
 
@@ -352,6 +351,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
 
         // TODO: Is this check desirable?
         if self.width == width && self.height == height {
+            self.layer.setOpaque(opaque);
             return Ok(());
         }
 
@@ -365,13 +365,14 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
             false, // write_combine_cache
         );
         self.buffers = vec![
-            Buffer::new(&properties),
-            Buffer::new(&properties),
-            Buffer::new(&properties),
+            Buffer::new(&properties)?,
+            Buffer::new(&properties)?,
+            Buffer::new(&properties)?,
         ];
         for buffer in &self.buffers {
             buffer.set_color_space(&self.color_space);
         }
+        self.layer.setOpaque(opaque);
         self.width = width;
         self.height = height;
 
@@ -391,13 +392,13 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         // https://developer.apple.com/library/archive/documentation/GraphicsImaging/Conceptual/CoreVideo/CVProg_Concepts/CVProg_Concepts.html#//apple_ref/doc/uid/TP40001536-CH202-DontLinkElementID_2
         //
         // Another option would be to block here waiting for the buffer to no longer be in use.
-        self.find_back_buffer();
+        self.find_back_buffer()?;
         self.trim_buffers();
 
         // Lock the back buffer to allow writing to it.
         //
         // Either unlocked in `BufferImpl`s `Drop` or `present_with_damage`.
-        self.buffers.last().unwrap().lock();
+        self.buffers.last().unwrap().lock()?;
 
         Ok(BufferImpl {
             buffers: &mut self.buffers,
@@ -431,8 +432,8 @@ impl<D, W> CGImpl<D, W> {
     /// is drawn next: as few buffers are drawn into as the compositor lets go of in time, two when
     /// it keeps up. The front buffer, on `CALayer.contents`, never is, as the compositor may not
     /// have taken it yet. A new one is made only if none is free, up to [`MAX_BUFFERS`]; past
-    /// that, the oldest is drawn into again, though it may still be held.
-    fn find_back_buffer(&mut self) {
+    /// that, the caller can retry when a buffer becomes available.
+    fn find_back_buffer(&mut self) -> Result<(), SoftBufferError> {
         let free = self
             .buffers
             .iter()
@@ -453,27 +454,24 @@ impl<D, W> CGImpl<D, W> {
                     4,
                     write_combine_cache,
                 );
-                let buffer = Buffer::new(&properties);
+                let buffer = Buffer::new(&properties)?;
                 buffer.set_color_space(&self.color_space);
                 self.buffers.push(buffer);
                 // This should have no effect on latency, but it will affect the `buffer.age()`
                 // that users see, so we should try to avoid it.
                 tracing::warn!("had to allocate extra buffer in `next_buffer`, you might be rendering faster than the display rate?");
-                return;
+                return Ok(());
             }
             None => {
-                tracing::trace!("every buffer is in use, drawing into the oldest");
-                self.buffers
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .max_by_key(|(_, buffer)| buffer.age)
-                    .map(|(index, _)| index)
-                    .unwrap()
+                return Err(SoftBufferError::PlatformError(
+                    Some("All IOSurfaces are busy, retry next frame".into()),
+                    None,
+                ))
             }
         };
         let buffer = self.buffers.remove(index);
         self.buffers.push(buffer);
+        Ok(())
     }
 
     /// Lets go of buffers beyond [`KEPT_BUFFERS`] once they have gone [`UNUSED_PRESENTS`] unused
@@ -557,10 +555,10 @@ impl BufferInterface for BufferImpl<'_> {
         let (front, rest) = buffers.split_first_mut().unwrap();
         front.age = 1; // This buffer (previously the back buffer) was just rendered into.
 
-        // Bump the age of the other buffers, which stops at `u8::MAX` (too old to be told apart).
+        // Bump the age of the other buffers, wrapping to unknown at overflow.
         for buffer in rest {
             if buffer.age != 0 {
-                buffer.age = buffer.age.saturating_add(1);
+                buffer.age = buffer.age.wrapping_add(1);
             }
         }
 
@@ -609,9 +607,10 @@ unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 impl Buffer {
-    fn new(properties: &CFMutableDictionary<CFString, CFType>) -> Self {
-        let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }.unwrap();
-        Self { surface, age: 0 }
+    fn new(properties: &CFMutableDictionary<CFString, CFType>) -> Result<Self, SoftBufferError> {
+        let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
+            .swbuf_err("Failed to allocate IOSurface")?;
+        Ok(Self { surface, age: 0 })
     }
 
     /// Get properties used when creating the buffer.
@@ -698,11 +697,15 @@ impl Buffer {
     const LOCK_OPTIONS: IOSurfaceLockOptions = IOSurfaceLockOptions::AvoidSync;
 
     #[track_caller]
-    fn lock(&self) {
+    fn lock(&self) -> Result<(), SoftBufferError> {
         let ret = unsafe { self.surface.lock(Self::LOCK_OPTIONS, ptr::null_mut()) };
         if ret != 0 {
-            panic!("failed locking buffer: {ret}");
+            return Err(SoftBufferError::PlatformError(
+                Some(format!("failed locking IOSurface: {ret}")),
+                None,
+            ));
         }
+        Ok(())
     }
 
     #[track_caller]
@@ -717,20 +720,13 @@ impl Buffer {
     ///
     /// Must only be called on the back buffer.
     unsafe fn data(&mut self) -> &mut [Pixel] {
-        // Usually free, as `next_buffer` chose it; but past `MAX_BUFFERS` held at once, one in use
-        // is drawn into again.
-
         let num_bytes = self.surface.bytes_per_row() * self.surface.height();
         let ptr = self.surface.base_address().cast::<Pixel>();
 
         // SAFETY: `IOSurface` is a kernel-managed buffer, which means it's page-aligned, which is
         // plenty for the 4 byte alignment required here.
         //
-        // Additionally, the buffer is owned by us, and we're the only ones that are going to write
-        // to it. Since we re-use buffers, the buffer _might_ be read by the compositor while we write
-        // to it - this is still sound on our side, though it might cause tearing, depending on when
-        // the memory is flushed by the kernel, so we try to prevent it by checking `is_in_use`, and
-        // choosing another buffer in that case.
+        // The selected buffer was free and has been locked for writing.
         unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), num_bytes / size_of::<Pixel>()) }
     }
 }

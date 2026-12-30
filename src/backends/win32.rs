@@ -33,6 +33,7 @@ const ZERO_QUAD: Gdi::RGBQUAD = Gdi::RGBQUAD {
 struct Buffer {
     dc: Gdi::HDC,
     bitmap: Gdi::HBITMAP,
+    previous: Gdi::HGDIOBJ,
     pixels: NonNull<Pixel>,
     width: NonZeroI32,
     height: NonZeroI32,
@@ -44,6 +45,7 @@ unsafe impl Send for Buffer {}
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
+            Gdi::SelectObject(self.dc, self.previous);
             Gdi::DeleteObject(self.bitmap);
         }
 
@@ -52,9 +54,19 @@ impl Drop for Buffer {
 }
 
 impl Buffer {
-    fn new(window_dc: Gdi::HDC, width: NonZeroI32, height: NonZeroI32, alpha: bool) -> Self {
+    fn new(
+        window_dc: Gdi::HDC,
+        width: NonZeroI32,
+        height: NonZeroI32,
+        alpha: bool,
+    ) -> Result<Self, SoftBufferError> {
         let dc = Allocator::get().allocate(window_dc);
-        assert!(!dc.is_null());
+        if dc.is_null() {
+            return Err(SoftBufferError::PlatformError(
+                Some("CreateCompatibleDC failed".into()),
+                None,
+            ));
+        }
 
         // Create a new bitmap info struct.
         let bitmap_info = BitmapInfo {
@@ -116,9 +128,6 @@ impl Buffer {
             ],
         };
 
-        // XXX alignment?
-        // XXX better to use CreateFileMapping, and pass hSection?
-        // XXX test return value?
         let mut pixels: *mut Pixel = ptr::null_mut();
         let bitmap = unsafe {
             Gdi::CreateDIBSection(
@@ -130,27 +139,43 @@ impl Buffer {
                 0,
             )
         };
-        assert!(!bitmap.is_null());
+        let previous = if bitmap.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { Gdi::SelectObject(dc, bitmap) }
+        };
+        if previous.is_null() || pixels.is_null() {
+            let error = io::Error::last_os_error();
+            unsafe {
+                if !previous.is_null() {
+                    Gdi::SelectObject(dc, previous);
+                }
+                if !bitmap.is_null() {
+                    Gdi::DeleteObject(bitmap);
+                }
+            }
+            Allocator::get().deallocate(dc);
+            return Err(SoftBufferError::PlatformError(
+                Some("failed to create or select DIB".into()),
+                Some(Box::new(error)),
+            ));
+        }
         let pixels = NonNull::new(pixels).unwrap();
 
-        unsafe {
-            Gdi::SelectObject(dc, bitmap);
-        }
-
-        Self {
+        Ok(Self {
             dc,
             bitmap,
+            previous,
             width,
             height,
             pixels,
             presented: false,
-        }
+        })
     }
 
     #[inline]
     fn pixels_mut(&mut self) -> &mut [Pixel] {
-        let num_bytes =
-            byte_stride(self.width.get() as u32, 32) as usize * self.height.get() as usize;
+        let num_bytes = self.width.get() as usize * 4 * self.height.get() as usize;
         unsafe { slice::from_raw_parts_mut(self.pixels.as_ptr(), num_bytes / size_of::<Pixel>()) }
     }
 }
@@ -313,7 +338,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for Win32Im
             AlphaMode::Premultiplied => true,
             AlphaMode::Postmultiplied => unreachable!("unsupported alpha format"),
         };
-        gdi.buffer = Some(Buffer::new(gdi.dc.0, width, height, alpha));
+        gdi.buffer = Some(Buffer::new(gdi.dc.0, width, height, alpha)?);
 
         Ok(())
     }
@@ -366,7 +391,7 @@ impl BufferInterface for BufferImpl<'_> {
             Target::Dxgi(presenter) => presenter.byte_stride(),
             Target::Gdi { buffer, .. } => {
                 let width = buffer.width.get() as u32;
-                NonZeroU32::new(byte_stride(width, 32)).unwrap()
+                NonZeroU32::new(width * 4).unwrap()
             }
         }
     }
@@ -412,20 +437,36 @@ impl BufferInterface for BufferImpl<'_> {
             Target::Gdi { dc, buffer } => {
                 let invalidated = invalidated_rect(self.window.0, buffer.width, buffer.height);
                 for rect in damage.iter().chain(&invalidated) {
-                    let rect = util::clamp_rect(
+                    let Some(rect) = util::clamp_rect(
                         *rect,
                         buffer.width.try_into().unwrap(),
                         buffer.height.try_into().unwrap(),
-                    );
+                    ) else {
+                        continue;
+                    };
                     let x = util::to_i32_saturating(rect.x);
                     let y = util::to_i32_saturating(rect.y);
                     let width = util::to_i32_saturating(rect.width.get());
                     let height = util::to_i32_saturating(rect.height.get());
 
                     // TODO: Draw with something else to make transparency work.
-                    unsafe {
+                    if unsafe {
                         Gdi::BitBlt(dc.0, x, y, width, height, buffer.dc, x, y, Gdi::SRCCOPY)
-                    };
+                    } == 0
+                    {
+                        return Err(SoftBufferError::PlatformError(
+                            Some("BitBlt failed".into()),
+                            Some(Box::new(io::Error::last_os_error())),
+                        ));
+                    }
+                }
+                // Finish the submitting thread's GDI batch before the DIB can
+                // be written again (possibly from a different thread).
+                if unsafe { Gdi::GdiFlush() } == 0 {
+                    return Err(SoftBufferError::PlatformError(
+                        Some("GdiFlush failed".into()),
+                        None,
+                    ));
                 }
                 buffer.presented = true;
             }
@@ -624,13 +665,6 @@ impl<T> From<T> for OnlyUsedFromOrigin<T> {
     fn from(t: T) -> Self {
         Self(t)
     }
-}
-
-#[inline]
-fn byte_stride(width: u32, bit_count: u32) -> u32 {
-    // <https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader#calculating-surface-stride>
-    // When `bit_count == 32`, this is always just equal to `width * 4`.
-    ((width * bit_count + 31) & !31) >> 3
 }
 
 #[cfg(test)]

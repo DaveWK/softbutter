@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use wayland_client::{
-    backend::{Backend, ObjectId},
+    backend::{Backend, ObjectId, WaylandError},
     globals::{registry_queue_init, GlobalListContents},
     protocol::{wl_registry, wl_shm, wl_surface},
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -216,7 +216,8 @@ fn acquire_buffer<T, E>(
     released: impl Fn(&T) -> bool,
     create: impl FnOnce() -> Result<T, E>,
 ) -> Result<&mut T, E> {
-    if let Some(index) = buffers.iter().position(released) {
+    // Prefer the most recent contents for incremental redraw.
+    if let Some(index) = buffers.iter().rposition(released) {
         buffers[index..].rotate_left(1);
     } else {
         let buffer = create()?;
@@ -275,18 +276,13 @@ impl BufferInterface for BufferImpl<'_> {
     }
 
     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
-        let _ = self
-            .event_queue
+        self.event_queue
             .lock()
             .unwrap_or_else(|x| x.into_inner())
-            .dispatch_pending(&mut State);
+            .dispatch_pending(&mut State)
+            .swbuf_err("Failed to dispatch Wayland buffer releases")?;
 
         let (front, older) = self.buffers.split_last_mut().unwrap();
-        front.age = 1;
-        for buffer in older {
-            buffer.age = next_age(buffer.age);
-        }
-
         front.attach(self.surface);
 
         // Like Mesa's EGL/WSI implementation, we damage the whole buffer with `i32::MAX` if
@@ -311,11 +307,21 @@ impl BufferInterface for BufferImpl<'_> {
 
         self.surface.commit();
 
-        let _ = self
+        match self
             .event_queue
             .lock()
             .unwrap_or_else(|x| x.into_inner())
-            .flush();
+            .flush()
+        {
+            Ok(()) => {}
+            // The display owner will retry writes when the socket is writable.
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e).swbuf_err("Failed to flush Wayland frame"),
+        }
+        front.age = 1;
+        for buffer in older {
+            buffer.age = next_age(buffer.age);
+        }
 
         Ok(())
     }
@@ -357,6 +363,12 @@ mod tests {
         create: impl FnOnce() -> T,
     ) -> &mut T {
         acquire_buffer(buffers, released, || Ok::<_, Infallible>(create())).unwrap()
+    }
+
+    #[test]
+    fn prefer_recently_presented_buffer() {
+        let mut buffers = vec![1, 2, 3];
+        assert_eq!(*acquire(&mut buffers, |_| true, || panic!("grew pool")), 3);
     }
 
     #[test]

@@ -16,11 +16,8 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 /// Display implementation for the web platform.
-///
-/// This just caches the document to prevent having to query it every time.
 #[derive(Clone, Debug)]
 pub struct WebDisplayImpl<D> {
-    document: web_sys::Document,
     _display: D,
 }
 
@@ -31,15 +28,7 @@ impl<D: HasDisplayHandle> ContextInterface<D> for WebDisplayImpl<D> {
             return Err(InitError::Unsupported(display));
         };
 
-        let document = web_sys::window()
-            .swbuf_err("`Window` is not present in this runtime")?
-            .document()
-            .swbuf_err("`Document` is not present in this runtime")?;
-
-        Ok(Self {
-            document,
-            _display: display,
-        })
+        Ok(Self { _display: display })
     }
 }
 
@@ -50,6 +39,8 @@ pub struct WebImpl<D, W> {
 
     /// The buffer that we're drawing to.
     buffer: util::PixelBuffer,
+    #[cfg(target_feature = "atomics")]
+    upload: Option<js_sys::Uint8ClampedArray>,
 
     /// Buffer has been presented.
     buffer_presented: bool,
@@ -85,6 +76,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> WebImpl<D, W> {
         Ok(Self {
             canvas: Canvas::Canvas { canvas, ctx },
             buffer: util::PixelBuffer(Vec::new()),
+            #[cfg(target_feature = "atomics")]
+            upload: None,
             buffer_presented: false,
             size: None,
             window_handle: window,
@@ -101,6 +94,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> WebImpl<D, W> {
         Ok(Self {
             canvas: Canvas::OffscreenCanvas { canvas, ctx },
             buffer: util::PixelBuffer(Vec::new()),
+            #[cfg(target_feature = "atomics")]
+            upload: None,
             buffer_presented: false,
             size: None,
             window_handle: window,
@@ -131,12 +126,13 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
     where
         Self: 'surface;
 
-    fn new(window: W, display: &WebDisplayImpl<D>) -> Result<Self, InitError<W>> {
+    fn new(window: W, _display: &WebDisplayImpl<D>) -> Result<Self, InitError<W>> {
         let raw = window.window_handle()?.as_raw();
         let canvas: HtmlCanvasElement = match raw {
             RawWindowHandle::Web(handle) => {
-                display
-                    .document
+                web_sys::window()
+                    .and_then(|window| window.document())
+                    .swbuf_err("Canvas lookup by ID requires a document")?
                     .query_selector(&format!("canvas[data-raw-handle=\"{}\"]", handle.id))
                     // `querySelector` only throws an error if the selector is invalid.
                     .unwrap()
@@ -180,9 +176,17 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
         _alpha_mode: AlphaMode,
     ) -> Result<(), SoftBufferError> {
         if self.size != Some((width, height)) {
-            self.buffer_presented = false;
+            let len = width.get() as usize * height.get() as usize;
             self.buffer
-                .resize(total_len(width.get(), height.get()), Pixel::INIT);
+                .0
+                .try_reserve(len.saturating_sub(self.buffer.len()))
+                .swbuf_err("Failed to allocate canvas pixels")?;
+            self.buffer.resize(len, Pixel::INIT);
+            self.buffer_presented = false;
+            #[cfg(target_feature = "atomics")]
+            {
+                self.upload = None;
+            }
             self.canvas.set_width(width.get());
             self.canvas.set_height(height.get());
             self.size = Some((width, height));
@@ -197,6 +201,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
         Ok(BufferImpl {
             canvas: &self.canvas,
             buffer: &mut self.buffer,
+            #[cfg(target_feature = "atomics")]
+            upload: &mut self.upload,
             buffer_presented: &mut self.buffer_presented,
             size: self.size,
         })
@@ -214,14 +220,13 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
             // TODO: Can also error if width or height are 0.
             .swbuf_err("`Canvas` contains pixels from a different origin")?;
 
-        // TODO: How should we handle alpha modes here?
         Ok(image_data
             .data()
             .0
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|&[r, g, b, _]| Pixel { r, g, b, a: 0 })
+            .map(|&[r, g, b, a]| Pixel { r, g, b, a })
             .collect())
     }
 }
@@ -278,6 +283,8 @@ impl Canvas {
 pub struct BufferImpl<'surface> {
     canvas: &'surface Canvas,
     buffer: &'surface mut util::PixelBuffer,
+    #[cfg(target_feature = "atomics")]
+    upload: &'surface mut Option<js_sys::Uint8ClampedArray>,
     buffer_presented: &'surface mut bool,
     size: Option<(NonZeroU32, NonZeroU32)>,
 }
@@ -317,6 +324,13 @@ impl BufferInterface for BufferImpl<'_> {
             .size
             .expect("Must set size of surface before calling `present_with_damage()`");
 
+        let mut clipped = damage
+            .iter()
+            .filter_map(|r| util::clamp_rect(*r, buffer_width, buffer_height))
+            .peekable();
+        if clipped.peek().is_none() {
+            return Ok(());
+        }
         let bitmap: &[u8] = {
             let ptr = self.buffer.as_ptr();
             let len = self.buffer.len();
@@ -329,7 +343,7 @@ impl BufferInterface for BufferImpl<'_> {
         let result = {
             // When using atomics, the underlying memory becomes `SharedArrayBuffer`,
             // which can't be shared with `ImageData`.
-            use js_sys::{Uint8Array, Uint8ClampedArray};
+            use js_sys::Uint8ClampedArray;
             use wasm_bindgen::prelude::wasm_bindgen;
 
             #[wasm_bindgen]
@@ -338,12 +352,15 @@ impl BufferInterface for BufferImpl<'_> {
                 type ImageDataExt;
 
                 #[wasm_bindgen(catch, constructor, js_class = ImageData)]
-                fn new(array: Uint8ClampedArray, sw: u32) -> Result<ImageDataExt, JsValue>;
+                fn new(array: &Uint8ClampedArray, sw: u32) -> Result<ImageDataExt, JsValue>;
             }
 
-            let array = Uint8Array::new_with_length(bitmap.len() as u32);
+            let len = u32::try_from(bitmap.len())
+                .swbuf_err("Canvas upload exceeds typed array limits")?;
+            let array = self
+                .upload
+                .get_or_insert_with(|| Uint8ClampedArray::new_with_length(len));
             array.copy_from(bitmap);
-            let array = Uint8ClampedArray::new(&array);
             ImageDataExt::new(array, buffer_width.get())
                 .map(JsValue::from)
                 .map(ImageData::unchecked_from_js)
@@ -351,13 +368,9 @@ impl BufferInterface for BufferImpl<'_> {
         #[cfg(not(target_feature = "atomics"))]
         let result =
             ImageData::new_with_u8_clamped_array(wasm_bindgen::Clamped(bitmap), buffer_width.get());
-        // This should only throw an error if the buffer we pass's size is incorrect.
-        let image_data = result.unwrap();
+        let image_data = result.ok().swbuf_err("Failed to create canvas ImageData")?;
 
-        for rect in damage {
-            let rect = util::clamp_rect(*rect, buffer_width, buffer_height);
-
-            // This can only throw an error if `data` is detached, which is impossible.
+        for rect in clipped {
             self.canvas
                 .put_image_data(
                     &image_data,
@@ -368,26 +381,12 @@ impl BufferInterface for BufferImpl<'_> {
                     rect.width.get().into(),
                     rect.height.get().into(),
                 )
-                .unwrap();
+                .ok()
+                .swbuf_err("Failed to update canvas")?;
         }
 
         *self.buffer_presented = true;
 
         Ok(())
     }
-}
-
-#[inline(always)]
-fn total_len(width: u32, height: u32) -> usize {
-    // Convert width and height to `usize`, then multiply.
-    width
-        .try_into()
-        .ok()
-        .and_then(|w: usize| height.try_into().ok().and_then(|h| w.checked_mul(h)))
-        .unwrap_or_else(|| {
-            panic!(
-                "Overflow when calculating total length of buffer: {}x{}",
-                width, height
-            );
-        })
 }
