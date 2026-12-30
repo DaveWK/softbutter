@@ -128,11 +128,6 @@ jobs:
     steps:
     - uses: actions/checkout@v6
 
-    - uses: taiki-e/install-action@v2
-      if: matrix.platform.target == 'wasm32-unknown-unknown'
-      with:
-        tool: wasm-bindgen-cli
-
     - uses: hecrj/setup-rust-action@v2
       with:
         rust-version: ${{ matrix.rust_version }}${{ matrix.platform.host }}
@@ -143,13 +138,39 @@ jobs:
       shell: bash
       run: cargo $CMD build --verbose --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES
 
-    - name: Run native and WebAssembly tests
+    - name: Run native tests
       shell: bash
       if: >
         contains(matrix.platform.target, 'windows') ||
-        contains(matrix.platform.target, 'darwin') ||
-        contains(matrix.platform.target, 'wasm32')
+        contains(matrix.platform.target, 'darwin')
       run: cargo $CMD test --verbose --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES
+
+    - name: Match the test runner to the resolved wasm-bindgen version
+      if: matrix.platform.target == 'wasm32-unknown-unknown'
+      id: bindgen
+      shell: bash
+      run: |
+        version=$(cargo tree --locked --target wasm32-unknown-unknown --depth 1 --prefix none -e normal |
+          awk '$1 == "wasm-bindgen" {print substr($2, 2)}')
+        test -n "$version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - uses: taiki-e/install-action@v2
+      if: matrix.platform.target == 'wasm32-unknown-unknown'
+      with:
+        tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+
+    - name: Run WebAssembly tests in Firefox
+      if: matrix.platform.target == 'wasm32-unknown-unknown'
+      shell: bash
+      run: |
+        GECKODRIVER="$GECKOWEBDRIVER/geckodriver" cargo test --locked --target wasm32-unknown-unknown $OPTIONS
+
+    - name: Run canvas and worker tests in Chrome
+      if: matrix.platform.target == 'wasm32-unknown-unknown'
+      shell: bash
+      run: |
+        CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked --target wasm32-unknown-unknown $OPTIONS --test web --test web_worker
 
     - name: Lint with clippy
       shell: bash

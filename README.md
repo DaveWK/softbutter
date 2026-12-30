@@ -67,8 +67,9 @@ The commits keep their authors.
 Softbutter supports many platforms, some to a higher degree than others. This is codified with a "tier" system. Tier 1 platforms can be thought of as "tested and guaranteed to work", tier 2 as "will likely work", and tier 3 as "builds in CI".
 
 The tiers are softbuffer's. Softbutter has been exercised in windows on Wayland, X11 and Windows.
-The review also checked compilation for macOS, WebAssembly, iOS, Android, Redox, FreeBSD,
-NetBSD and DRM/KMS. Those checks do not establish runtime support.
+WebAssembly tests exercise canvas rendering in a browser and in a dedicated worker.
+The review also checked compilation for macOS, iOS, Android, Redox, FreeBSD, NetBSD
+and DRM/KMS. Those checks do not establish runtime support.
 
 The current status is as follows (based on the list of platforms exposed by [`raw-window-handle`](https://crates.io/crates/raw-window-handle)):
 
@@ -181,20 +182,46 @@ impl ApplicationHandler for App {
 
 ## Test on WebAssembly
 
-To run an example with the web backend, add the following to `.cargo/config.toml`:
-```toml
-[target.'cfg(target_family = "wasm")']
-runner = "wasm-server-runner"
+### Automated browser tests
+
+Install Firefox and geckodriver or Chrome and ChromeDriver. Put the matching
+driver on your PATH. The test runner must match the version of `wasm-bindgen`
+resolved for this checkout.
+
+```sh
+rustup target add wasm32-unknown-unknown
+version=$(cargo tree --target wasm32-unknown-unknown --depth 1 --prefix none -e normal |
+  awk '$1 == "wasm-bindgen" {print substr($2, 2)}')
+cargo install wasm-bindgen-cli --version "$version" --locked
+
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
+cargo test --target wasm32-unknown-unknown --test web --test web_worker
 ```
 
-And then run:
+To select a browser explicitly, prefix the test command with
+`GECKODRIVER="$(command -v geckodriver)"` or `CHROMEDRIVER="$(command -v chromedriver)"`.
+The browser tests check alpha readback, damage clipping and buffer history.
+The worker test presents and reads back an `OffscreenCanvas` without a document.
+
+To exercise the shared-memory upload path, keep the test runner set and run
+the same tests with atomics enabled.
+
+```sh
+rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" \
+  cargo +nightly test -Zbuild-std=panic_abort,std --target wasm32-unknown-unknown \
+  --test web --test web_worker
+```
+
+### Interactive examples
 
 ```sh
 cargo install wasm-server-runner
-cargo run --target wasm32-unknown-unknown --example winit
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-server-runner \
+  cargo run --target wasm32-unknown-unknown --example winit
 ```
 
-And open the link to view the result in the browser.
+Open the printed link in a browser.
 
 ## Test on Android
 

@@ -327,6 +327,7 @@ Baseline review recorded at 2026-12-30T07:58:55Z.
 | Virtual Wayland and X11 | The two opt-in display tests passed separately in debug and release on KWin and Xwayland. They cover frame history, alpha changes, empty and mixed damage, coordinates in both directions, independent X11 readback and all three size boundaries. With MIT-SHM disabled on another Xwayland server, a 4096×1100 frame also submitted successfully. The animation, photo and raytracer examples ran for three seconds each on virtual X11 without an early exit. |
 | Native Windows x86_64 MSVC | 16 library tests passed on a private desktop, including DXGI and GDI window readback, minimization, restore, cross-thread submission, damage and bitmap lifetime. The noninteractive SSH session could not supply valid window readback. The temporary scheduled task was removed. Native Clippy passed and 22 doctests passed with one ignored. |
 | Raytracer | On Linux and Windows the accelerated and linear searches agreed on nearest hit distance for 4,096 seeded rays, including axis-parallel rays. |
+| WebAssembly | Three canvas tests and one dedicated-worker test passed in headless Firefox 162 and Chrome 159 on Linux, both with and without atomics. All 16 executions passed. The tests verify readback alpha, clipped and empty damage, abandoned frames, resize and OffscreenCanvas without a document. |
 
 A separate allocation counter repeated the 64×64 private XCB connection test.
 The observer saw RGB (10,20,30) after the first present, before a second
@@ -352,6 +353,11 @@ harness and Criterion use different timed loops, so their absolute values cannot
 establish a before-and-after speedup.
 
 ### Repeating the checks
+
+The [WebAssembly test instructions](../README.md#automated-browser-tests)
+cover browser selection and the separate build with atomics. Local verification
+used the installed stable compiler with `RUSTC_BOOTSTRAP=1` to rebuild the
+standard library for atomics. CI uses nightly for that build.
 
 Run the display tests and benchmarks only inside disposable virtual sessions.
 Start with the live display variables unset. Use the chosen virtual backend for
@@ -381,10 +387,11 @@ Cross-checks passed for Windows MSVC, macOS arm64, wasm32 including atomics,
 Android arm64, Redox, iOS, FreeBSD, NetBSD and i686 Linux. Android, Redox, iOS,
 FreeBSD, NetBSD and i686 Linux used the installed Rust sources and
 `-Zbuild-std`, as did the atomics build. Apple and ordinary WebAssembly also
-passed all-target Clippy and rustdoc checks. Runtime behavior on those
-non-Windows foreign platforms, hardware scanout, browser workers, native
-compositor pressure, allocation failure injection and sustained driver resource
-usage remain unverified. The KMS test uses a synthetic padded layout. The
-benchmarks do not measure input-to-display latency.
+passed all-target Clippy and rustdoc checks. Runtime behavior on Apple, Android,
+Redox and BSD platforms, hardware scanout, native compositor pressure, allocation
+failure injection and sustained driver resource usage remain unverified. The
+KMS test uses a synthetic padded layout. The benchmarks do not measure
+input-to-display latency.
 
 Branch verification recorded at 2026-12-30T08:18:19Z.
+Browser verification recorded at 2026-12-30T08:26:44Z.
