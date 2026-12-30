@@ -195,6 +195,39 @@ fn dxgi_presents_to_a_minimized_window() {
     window.assert_shows(&expected);
 }
 
+/// Windows discards what a minimized window showed once something is drawn after restoring it. The
+/// first present, while the system asks for a repaint, shows the whole frame and not only the damage.
+#[test]
+fn gdi_repaints_a_restored_window() {
+    let window = Window::new();
+    let context = Context::new(&window).unwrap();
+    let mut surface = Surface::new(&context, &window).unwrap();
+    *presenter(&mut surface) = Presenter::Gdi(GdiPresenter::new(window.0).unwrap());
+
+    let mut expected = Frame::new(WIDTH, HEIGHT, GREEN);
+    surface
+        .resize(
+            NonZeroU32::new(WIDTH).unwrap(),
+            NonZeroU32::new(HEIGHT).unwrap(),
+        )
+        .unwrap();
+    let mut buffer = surface.next_buffer().unwrap();
+    expected.draw_into(&mut buffer);
+    buffer.present().unwrap();
+    window.assert_shows(&expected);
+
+    unsafe { wm::ShowWindow(window.0, wm::SW_MINIMIZE) };
+    pump();
+    // Don't handle messages before presenting, as that would drop the request to repaint.
+    unsafe { wm::ShowWindow(window.0, wm::SW_RESTORE) };
+    let damage = rect(20, 20, 30, 30);
+    let mut buffer = surface.next_buffer().unwrap();
+    expected.fill(damage, BLUE);
+    expected.draw_into(&mut buffer);
+    buffer.present_with_damage(&[damage]).unwrap();
+    window.assert_shows(&expected);
+}
+
 fn presenter<D, W>(surface: &mut Surface<D, W>) -> &mut Presenter {
     let SurfaceDispatch::Win32(surface) = &mut *surface.surface_impl;
     &mut surface.presenter
