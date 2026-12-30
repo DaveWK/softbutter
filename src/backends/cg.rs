@@ -432,7 +432,8 @@ impl<D, W> CGImpl<D, W> {
     /// is drawn next: as few buffers are drawn into as the compositor lets go of in time, two when
     /// it keeps up. The front buffer, on `CALayer.contents`, never is, as the compositor may not
     /// have taken it yet. A new one is made only if none is free, up to [`MAX_BUFFERS`]; past
-    /// that, the caller can retry when a buffer becomes available.
+    /// that, the oldest is drawn into again, though it may still be held. That can tear, but an
+    /// error would make callers give up a surface that works.
     fn find_back_buffer(&mut self) -> Result<(), SoftBufferError> {
         let free = self
             .buffers
@@ -463,10 +464,15 @@ impl<D, W> CGImpl<D, W> {
                 return Ok(());
             }
             None => {
-                return Err(SoftBufferError::PlatformError(
-                    Some("All IOSurfaces are busy, retry next frame".into()),
-                    None,
-                ))
+                tracing::trace!("every buffer is in use, drawing into the oldest");
+                self.buffers
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    // An age of zero, unknown, counts as the oldest.
+                    .max_by_key(|(_, buffer)| buffer.age.wrapping_sub(1))
+                    .map(|(index, _)| index)
+                    .unwrap()
             }
         };
         let buffer = self.buffers.remove(index);
@@ -726,7 +732,10 @@ impl Buffer {
         // SAFETY: `IOSurface` is a kernel-managed buffer, which means it's page-aligned, which is
         // plenty for the 4 byte alignment required here.
         //
-        // The selected buffer was free and has been locked for writing.
+        // Additionally, the buffer is owned by us and locked, and we're the only ones that are going
+        // to write to it. It was usually free, as `next_buffer` chose it; but past `MAX_BUFFERS`
+        // held at once, one in use is drawn into again. The compositor may then read it while we
+        // write to it, which is still sound on our side, though it might cause tearing.
         unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), num_bytes / size_of::<Pixel>()) }
     }
 }
