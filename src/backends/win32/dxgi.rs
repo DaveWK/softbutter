@@ -483,7 +483,7 @@ fn d3d11_create_device() -> Option<D3D11CreateDevice> {
         if module.is_null() {
             return None;
         }
-        let function = unsafe { GetProcAddress(module, b"D3D11CreateDevice\0".as_ptr()) }?;
+        let function = unsafe { GetProcAddress(module, c"D3D11CreateDevice".as_ptr().cast()) }?;
         // SAFETY: This is the function's signature.
         Some(unsafe {
             mem::transmute::<unsafe extern "system" fn() -> isize, D3D11CreateDevice>(function)

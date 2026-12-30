@@ -719,8 +719,7 @@ impl ShmSegment {
                 0,
             )?
         })
-        .ok_or(io::Error::new(
-            io::ErrorKind::Other,
+        .ok_or(std::io::Error::other(
             "unexpected null when mapping SHM segment",
         ))?
         .cast();
@@ -834,8 +833,7 @@ fn create_shm_id() -> io::Result<OwnedFd> {
         };
     }
 
-    Err(io::Error::new(
-        io::ErrorKind::Other,
+    Err(std::io::Error::other(
         "failed to generate a non-existent SHM name",
     ))
 }
