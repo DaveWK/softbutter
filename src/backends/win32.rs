@@ -490,7 +490,7 @@ impl Allocator {
 
             // Create a thread responsible for DC handling.
             thread::Builder::new()
-                .name(concat!("softbuffer_", env!("CARGO_PKG_VERSION"), "_dc_allocator").into())
+                .name(concat!("softbutter_", env!("CARGO_PKG_VERSION"), "_dc_allocator").into())
                 .spawn(move || {
                     while let Ok(command) = receiver.recv() {
                         command.handle();

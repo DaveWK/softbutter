@@ -10,7 +10,7 @@
 ///
 /// # Default
 ///
-/// The [`Default::default`] implementation returns the pixel format that Softbuffer uses for the
+/// The [`Default::default`] implementation returns the pixel format that Softbutter uses for the
 /// current target platform.
 ///
 /// Currently, this is [`Bgra8`][Self::Bgra8] on all platforms except WebAssembly and Android, where
@@ -55,7 +55,7 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    /// Check whether the given pixel format is the default format that Softbuffer uses.
+    /// Check whether the given pixel format is the default format that Softbutter uses.
     #[inline]
     pub fn is_default(self) -> bool {
         self == Self::default()

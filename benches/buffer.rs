@@ -7,7 +7,7 @@
 )))]
 fn buffer(c: &mut criterion::Criterion) {
     use criterion::black_box;
-    use softbuffer::{Context, Pixel, Surface};
+    use softbutter::{Context, Pixel, Surface};
     use std::num::NonZeroU32;
     use winit::event_loop::ControlFlow;
     use winit::platform::run_on_demand::EventLoopExtRunOnDemand;

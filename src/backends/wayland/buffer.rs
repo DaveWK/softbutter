@@ -24,7 +24,7 @@ use crate::SoftBufferError;
 fn create_memfile() -> File {
     use rustix::fs::{MemfdFlags, SealFlags};
 
-    let name = unsafe { CStr::from_bytes_with_nul_unchecked("softbuffer\0".as_bytes()) };
+    let name = unsafe { CStr::from_bytes_with_nul_unchecked("softbutter\0".as_bytes()) };
     let fd = rustix::fs::memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
         .expect("Failed to create memfd to store buffer.");
     rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::SEAL)
@@ -41,7 +41,7 @@ fn create_memfile() -> File {
     let mut rng = fastrand::Rng::new();
 
     for _ in 0..=4 {
-        let mut name = String::from("/softbuffer-");
+        let mut name = String::from("/softbutter-");
         name.extend(iter::repeat_with(|| rng.alphanumeric()).take(7));
         name.push('\0');
 
@@ -282,7 +282,7 @@ mod tests {
     fn grow_and_map_returns_set_len_errors() {
         // A file that is only open for reading can't be resized.
         let path = std::env::temp_dir().join(format!(
-            "softbuffer-wayland-test-{}-{}",
+            "softbutter-wayland-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -262,7 +262,7 @@ impl Window {
         static REGISTER: Once = Once::new();
         static NEXT_POSITION: AtomicI32 = AtomicI32::new(0);
 
-        let class = windows_sys::w!("softbuffer test window");
+        let class = windows_sys::w!("softbutter test window");
         let instance = unsafe { GetModuleHandleW(ptr::null()) };
         REGISTER.call_once(|| {
             // Read back pixels instead of scaled ones on displays with a scale factor.
@@ -290,7 +290,7 @@ impl Window {
             wm::CreateWindowExW(
                 0,
                 class,
-                windows_sys::w!("softbuffer"),
+                windows_sys::w!("softbutter"),
                 style,
                 position,
                 50,

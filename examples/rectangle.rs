@@ -1,4 +1,4 @@
-use softbuffer::{Buffer, Context, Pixel, Surface};
+use softbutter::{Buffer, Context, Pixel, Surface};
 use std::num::NonZeroU32;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};

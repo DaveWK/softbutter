@@ -21,7 +21,7 @@
 /// Construct a new pixel.
 ///
 /// ```
-/// use softbuffer::Pixel;
+/// use softbutter::Pixel;
 ///
 /// let red = Pixel::new_rgb(0xff, 0x80, 0);
 /// assert_eq!(red.r, 255);
@@ -36,7 +36,7 @@
 /// Convert a pixel to an array of `u8`s.
 ///
 /// ```
-/// use softbuffer::{Pixel, PixelFormat};
+/// use softbutter::{Pixel, PixelFormat};
 ///
 /// let red = Pixel::new_rgb(0xff, 0, 0);
 /// // SAFETY: `Pixel` can be reinterpreted as `[u8; 4]`.
@@ -52,7 +52,7 @@
 /// Convert a pixel to a `u32`.
 ///
 /// ```
-/// use softbuffer::{Pixel, PixelFormat};
+/// use softbutter::{Pixel, PixelFormat};
 ///
 /// let red = Pixel::new_rgb(0xff, 0, 0);
 /// // SAFETY: `Pixel` can be reinterpreted as `u32`.
@@ -70,7 +70,7 @@
 /// [`AlphaMode::Premultiplied`]: crate::AlphaMode::Premultiplied
 ///
 /// ```
-/// use softbuffer::Pixel;
+/// use softbutter::Pixel;
 ///
 /// #[inline]
 /// fn premultiply(val: u8, alpha: u8) -> u8 {
@@ -90,7 +90,7 @@
 /// Un-premultiply a pixel.
 ///
 /// ```
-/// use softbuffer::Pixel;
+/// use softbutter::Pixel;
 ///
 /// #[inline]
 /// fn unpremultiply(val: u8, alpha: u8) -> u8 {
@@ -151,7 +151,7 @@ impl Pixel {
     /// # Example
     ///
     /// ```
-    /// # use softbuffer::Pixel;
+    /// # use softbutter::Pixel;
     /// #
     /// let red = Pixel::new_rgb(0xff, 0, 0);
     /// assert_eq!(red.r, 255);
@@ -165,7 +165,7 @@ impl Pixel {
     /// # Example
     ///
     /// ```
-    /// # use softbuffer::Pixel;
+    /// # use softbutter::Pixel;
     /// #
     /// let red = Pixel::new_bgr(0, 0, 0xff);
     /// assert_eq!(red.r, 255);
@@ -179,7 +179,7 @@ impl Pixel {
     /// # Example
     ///
     /// ```
-    /// # use softbuffer::Pixel;
+    /// # use softbutter::Pixel;
     /// #
     /// let red = Pixel::new_rgba(0xff, 0, 0, 0x7f);
     /// assert_eq!(red.r, 255);
@@ -194,7 +194,7 @@ impl Pixel {
     /// # Example
     ///
     /// ```
-    /// # use softbuffer::Pixel;
+    /// # use softbutter::Pixel;
     /// #
     /// let red = Pixel::new_bgra(0, 0, 0xff, 0x7f);
     /// assert_eq!(red.r, 255);

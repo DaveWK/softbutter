@@ -1,11 +1,11 @@
 [package]
-name = "softbuffer"
-version = "0.4.8"
+name = "softbutter"
+version = "0.5.0"
 edition = "2021"
-description = "Cross-platform buffer for software rendering"
+description = "Cross-platform buffer for software rendering, a fork of softbuffer"
 license = "MIT OR Apache-2.0"
-documentation = "https://docs.rs/softbuffer"
-repository = "https://github.com/rust-windowing/softbuffer"
+documentation = "https://docs.rs/softbutter"
+repository = "https://github.com/DaveWK/softbutter"
 rust-version = "1.86"
 keywords = ["framebuffer", "windowing"]
 categories = ["game-development", "graphics", "gui", "multimedia", "rendering"]

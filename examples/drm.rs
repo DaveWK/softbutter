@@ -1,4 +1,4 @@
-//! Example of using softbuffer with drm-rs.
+//! Example of using softbutter with drm-rs.
 
 mod util;
 
@@ -17,7 +17,7 @@ mod imple {
     use drm::Device;
 
     use raw_window_handle::{DisplayHandle, DrmDisplayHandle, DrmWindowHandle, WindowHandle};
-    use softbuffer::{Context, Pixel, Surface};
+    use softbutter::{Context, Pixel, Surface};
 
     use std::num::NonZeroU32;
     use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd};
@@ -28,7 +28,7 @@ mod imple {
         // Open a new device.
         let device = Card::find()?;
 
-        // Create the softbuffer context.
+        // Create the softbutter context.
         let context = unsafe {
             Context::new(DisplayHandle::borrow_raw({
                 let handle = DrmDisplayHandle::new(device.as_fd().as_raw_fd());

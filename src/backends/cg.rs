@@ -1,4 +1,4 @@
-//! Softbuffer implementation using CoreGraphics.
+//! Softbutter implementation using CoreGraphics.
 use crate::error::InitError;
 use crate::{backend_interface::*, AlphaMode};
 use crate::{Pixel, Rect, SoftBufferError};
@@ -30,7 +30,7 @@ use std::slice;
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "SoftbufferObserver"]
+    #[name = "SoftbutterObserver"]
     #[ivars = SendCALayer]
     #[derive(Debug)]
     struct Observer;
@@ -197,7 +197,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         let layer = CALayer::new();
         root_layer.addSublayer(&layer);
 
-        // Set the anchor point and geometry. Softbuffer's uses a coordinate system with the origin
+        // Set the anchor point and geometry. Softbutter's uses a coordinate system with the origin
         // in the top-left corner.
         //
         // NOTE: This doesn't really matter unless we start modifying the `position` of our layer
@@ -275,8 +275,9 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         // by the observer using `NSKeyValueObservingOptionInitial`).
         let size = layer.bounds().size;
         let scale_factor = layer.contentsScale();
-        let width = (size.width * scale_factor) as u32;
-        let height = (size.height * scale_factor) as u32;
+        // An `IOSurface` can't be empty, but the layer can.
+        let width = ((size.width * scale_factor) as u32).max(1);
+        let height = ((size.height * scale_factor) as u32).max(1);
 
         // FIXME(madsmtm): Allow setting this:
         // https://github.com/rust-windowing/softbuffer/pull/320
@@ -578,7 +579,7 @@ impl BufferInterface for BufferImpl<'_> {
     }
 }
 
-/// A single buffer in Softbuffer.
+/// A single buffer in Softbutter.
 ///
 /// Buffers are backed by an `IOSurface`, which is a shared memory buffer that can be passed to the
 /// compositor without copying. The best official documentation I've found for how this works is

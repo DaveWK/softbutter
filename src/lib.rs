@@ -203,7 +203,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// ## Platform Dependent Behavior
     ///
     /// - On DRM/KMS, there is no reliable and sound way to wait for the page flip to happen from within
-    ///   `softbuffer`. Therefore it is the responsibility of the user to wait for the page flip before
+    ///   `softbutter`. Therefore it is the responsibility of the user to wait for the page flip before
     ///   sending another frame.
     /// - On Wayland, this fails if the shared memory pool cannot be grown to fit the buffer. The
     ///   buffers of the previous size stay usable.
@@ -380,10 +380,11 @@ impl Buffer<'_> {
     ///
     /// ## Win32
     ///
-    /// Parts of the window that the system asked to repaint, for example after the window was
-    /// restored from minimized, are presented from the buffer along with `damage` while that
-    /// request is still pending. To have them repainted when nothing else changed, present with
-    /// empty `damage` while handling the request (winit's `RedrawRequested`).
+    /// Where DXGI isn't available, the window is drawn with GDI. Then the parts of the window that
+    /// the system asked to repaint, for example after the window was restored from minimized, are
+    /// presented from the buffer along with `damage` while that request is still pending. To have
+    /// them repainted when nothing else changed, present with empty `damage` while handling the
+    /// request (winit's `RedrawRequested`).
     pub fn present_with_damage(mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
         // Verify that pixels are set as opaque if the alpha mode requires it.
         if cfg!(debug_assertions) && self.alpha_mode == AlphaMode::Opaque {
@@ -417,7 +418,7 @@ impl Buffer<'_> {
     /// Zero the buffer.
     ///
     /// ```no_run
-    /// # let buffer: softbuffer::Buffer<'_> = unimplemented!();
+    /// # let buffer: softbutter::Buffer<'_> = unimplemented!();
     /// buffer.data_u8().fill(0x00);
     /// ```
     ///
@@ -425,7 +426,7 @@ impl Buffer<'_> {
     /// provide a simple API that provides RGBX rendering.
     ///
     /// ```no_run
-    /// use softbuffer::{AlphaMode, Pixel, PixelFormat};
+    /// use softbutter::{AlphaMode, Pixel, PixelFormat};
     ///
     /// // Assume the user controls the following rendering function:
     /// fn render(pixels: &mut [[u8; 4]], width: u32, height: u32) {
@@ -433,7 +434,7 @@ impl Buffer<'_> {
     /// }
     ///
     /// // Then we'd convert pixel data as follows:
-    /// # let surface: softbuffer::Surface<
+    /// # let surface: softbutter::Surface<
     /// #     std::sync::Arc<dyn raw_window_handle::HasDisplayHandle>,
     /// #     std::sync::Arc<dyn raw_window_handle::HasWindowHandle>,
     /// # > = todo!();
@@ -508,9 +509,9 @@ impl Buffer<'_> {
     /// Work with the data as individual `u8` components:
     ///
     /// ```no_run
-    /// use softbuffer::PixelFormat;
+    /// use softbutter::PixelFormat;
     ///
-    /// # let buffer: softbuffer::Buffer<'_> = unimplemented!();
+    /// # let buffer: softbutter::Buffer<'_> = unimplemented!();
     /// for row in buffer.rows_u8() {
     ///     // Ignore remaining pixels, each row should have at least `4` elements.
     ///     let (row, _remainder) = row.as_chunks_mut::<4>();
@@ -550,7 +551,7 @@ impl Buffer<'_> {
     /// Clear the buffer with red.
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// buffer.pixels().fill(Pixel::new_rgb(0xff, 0x00, 0x00));
     /// ```
@@ -567,7 +568,7 @@ impl Buffer<'_> {
     /// Fill each row with alternating black and white.
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// for (y, row) in buffer.pixel_rows().enumerate() {
     ///     if y % 2 == 0 {
@@ -581,7 +582,7 @@ impl Buffer<'_> {
     /// Fill a red rectangle while skipping over regions that don't need to be modified.
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// let x = 100;
     /// let y = 200;
@@ -600,7 +601,7 @@ impl Buffer<'_> {
     /// [`pixels_iter`]: Self::pixels_iter
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// for (y, row) in buffer.pixel_rows().enumerate() {
     ///     for (x, pixel) in row.iter_mut().enumerate() {
@@ -629,7 +630,7 @@ impl Buffer<'_> {
     /// Draw a red rectangle with a margin of 10 pixels, and fill the background with blue.
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// let width = buffer.width().get();
     /// let height = buffer.height().get();
@@ -652,7 +653,7 @@ impl Buffer<'_> {
     /// Iterate over the pixel data in reverse, and draw a red rectangle in the top-left corner.
     ///
     /// ```no_run
-    /// # use softbuffer::{Buffer, Pixel};
+    /// # use softbutter::{Buffer, Pixel};
     /// # let buffer: Buffer<'_> = unimplemented!();
     /// // Only reverses iteration order, x and y are still relative to the top-left corner.
     /// for (x, y, pixel) in buffer.pixels_iter().rev() {
@@ -687,7 +688,7 @@ pub enum AlphaMode {
     /// The alpha channel must be completely opaque (`1.0` or `0xff`).
     ///
     /// If it isn't, the alpha channel may be ignored, or the contents may be drawn transparent,
-    /// depending on the platform. Softbuffer contains consistency checks for this internally, so
+    /// depending on the platform. Softbutter contains consistency checks for this internally, so
     /// using this mode with a transparent alpha channel may panic with `cfg!(debug_assertions)`
     /// enabled.
     ///
@@ -713,9 +714,9 @@ pub enum AlphaMode {
     /// necessary (in case the buffer only supports `AlphaMode::Opaque`).
     ///
     /// ```no_run
-    /// use softbuffer::{AlphaMode, Pixel};
+    /// use softbutter::{AlphaMode, Pixel};
     ///
-    /// # let surface: softbuffer::Surface<
+    /// # let surface: softbutter::Surface<
     /// #     std::sync::Arc<dyn raw_window_handle::HasDisplayHandle>,
     /// #     std::sync::Arc<dyn raw_window_handle::HasWindowHandle>,
     /// # > = todo!();
@@ -852,14 +853,14 @@ fn __assert_send() {
     is_send::<Buffer<'static>>();
 
     /// ```compile_fail
-    /// use softbuffer::Surface;
+    /// use softbutter::Surface;
     ///
     /// fn __is_sync<T: Sync>() {}
     /// __is_sync::<Surface<(), ()>>();
     /// ```
     fn __surface_not_sync() {}
     /// ```compile_fail
-    /// use softbuffer::Buffer;
+    /// use softbutter::Buffer;
     ///
     /// fn __is_sync<T: Sync>() {}
     /// __is_sync::<Buffer<'static>>();

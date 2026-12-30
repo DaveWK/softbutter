@@ -97,7 +97,7 @@ pub(crate) fn to_i32_saturating(val: u32) -> i32 {
     val.try_into().unwrap_or(i32::MAX)
 }
 
-/// Compute the byte stride desired by Softbuffer when a platform can use any stride.
+/// Compute the byte stride desired by Softbutter when a platform can use any stride.
 ///
 /// TODO(madsmtm): This should take the pixel format / bit depth as input after:
 /// <https://github.com/rust-windowing/softbuffer/issues/98>

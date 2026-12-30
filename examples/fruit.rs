@@ -1,5 +1,5 @@
 use image::GenericImageView;
-use softbuffer::{Context, Pixel, Surface};
+use softbutter::{Context, Pixel, Surface};
 use std::num::NonZeroU32;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -27,7 +27,7 @@ fn main() {
             let mut surface = Surface::new(&context, window.clone()).unwrap();
             // Intentionally only set the size of the surface once, at creation.
             // This is needed if the window chooses to ignore the size we passed in above, and for the
-            // platforms softbuffer supports that don't yet extract the size from the window.
+            // platforms softbutter supports that don't yet extract the size from the window.
             surface
                 .resize(
                     NonZeroU32::new(width).unwrap(),

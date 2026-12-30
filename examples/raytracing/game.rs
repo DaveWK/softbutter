@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use rand::rngs::{SmallRng, SysRng};
 use rand::{RngExt, SeedableRng};
-use softbuffer::{Buffer, Pixel};
+use softbutter::{Buffer, Pixel};
 
 use crate::camera::Camera;
 use crate::vec3::{Color, Point3, Vec3};

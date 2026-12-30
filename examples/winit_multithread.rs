@@ -4,7 +4,7 @@ mod util;
 
 #[cfg(not(target_family = "wasm"))]
 pub mod ex {
-    use softbuffer::{Context, Pixel};
+    use softbutter::{Context, Pixel};
     use std::num::NonZeroU32;
     use std::sync::{mpsc, Arc, Mutex};
     use winit::event::{KeyEvent, WindowEvent};
@@ -14,7 +14,7 @@ pub mod ex {
 
     use super::util;
 
-    type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
+    type Surface = softbutter::Surface<OwnedDisplayHandle, Arc<Window>>;
 
     fn render_thread(
         do_render: mpsc::Receiver<(Arc<Mutex<Surface>>, NonZeroU32, NonZeroU32)>,

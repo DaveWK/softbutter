@@ -37,7 +37,7 @@
 //! - Premultiplied:  Fully-transparent.
 //!
 //! For images of the expected output, see <https://github.com/rust-windowing/softbuffer/pull/321>.
-use softbuffer::{AlphaMode, Context, Pixel, Surface};
+use softbutter::{AlphaMode, Context, Pixel, Surface};
 use std::num::NonZeroU32;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};

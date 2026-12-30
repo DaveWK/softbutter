@@ -1,4 +1,4 @@
-//! Example of using `softbuffer` with `libxcb`.
+//! Example of using `softbutter` with `libxcb`.
 
 mod util;
 
@@ -17,7 +17,7 @@ mod example {
         DisplayHandle, RawDisplayHandle, RawWindowHandle, WindowHandle, XcbDisplayHandle,
         XcbWindowHandle,
     };
-    use softbuffer::{Context, Pixel, Surface};
+    use softbutter::{Context, Pixel, Surface};
     use std::{env, num::NonZeroU32, ptr::NonNull};
     use x11rb::{
         connection::Connection,
@@ -34,7 +34,7 @@ mod example {
 
         // x11rb doesn't use raw-window-handle yet, so just create our own.
         let display_handle = XcbDisplayHandle::new(
-            if env::var_os("SOFTBUFFER_NO_DISPLAY").is_some() {
+            if env::var_os("SOFTBUTTER_NO_DISPLAY").is_some() {
                 None
             } else {
                 NonNull::new(conn.get_raw_xcb_connection() as *mut _)
@@ -71,7 +71,7 @@ mod example {
         let mut window_handle = XcbWindowHandle::new(NonZeroU32::new(window).unwrap());
         window_handle.visual_id = NonZeroU32::new(root_visual);
 
-        // Create a new softbuffer context.
+        // Create a new softbutter context.
         // SAFETY: The display and window handles outlive the context.
         let display_handle =
             unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Xcb(display_handle)) };

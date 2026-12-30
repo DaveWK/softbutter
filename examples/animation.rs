@@ -1,6 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
-use softbuffer::{Context, Pixel, Surface};
+use softbutter::{Context, Pixel, Surface};
 use std::f64::consts::PI;
 use std::num::NonZeroU32;
 use web_time::Instant;

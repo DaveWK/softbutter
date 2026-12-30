@@ -3,7 +3,7 @@
 //! The rest of the window must stay intact even when the system discards what the window shows,
 //! for example when it is minimized and restored, or moved to a screen with another scale factor.
 
-use softbuffer::{Buffer, Context, Pixel, Rect, Surface};
+use softbutter::{Buffer, Context, Pixel, Rect, Surface};
 use std::num::NonZeroU32;
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};

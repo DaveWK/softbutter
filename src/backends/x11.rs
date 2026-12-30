@@ -45,7 +45,7 @@ pub struct X11DisplayImpl<D: ?Sized> {
     /// SHM extension is available.
     is_shm_available: bool,
 
-    /// All visuals using softbuffer's pixel representation
+    /// All visuals using softbutter's pixel representation
     supported_visuals: HashSet<Visualid>,
 
     /// The generic display where the `connection` field comes from.
@@ -273,7 +273,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W> fo
         if !display.supported_visuals.contains(&visual_id) {
             return Err(SoftBufferError::PlatformError(
                 Some(format!(
-                    "Visual 0x{visual_id:x} does not use softbuffer's pixel format and is unsupported"
+                    "Visual 0x{visual_id:x} does not use softbutter's pixel format and is unsupported"
                 )),
                 None,
             )
@@ -811,7 +811,7 @@ fn create_shm_id() -> io::Result<OwnedFd> {
     // we miss four times in a row we're probably under attack.
     for i in 0..4 {
         name.clear();
-        name.push_str("/softbuffer-x11-");
+        name.push_str("/softbutter-x11-");
         name.extend(std::iter::repeat_with(|| rng.alphanumeric()).take(7));
 
         // Try to create the shared memory segment.
@@ -866,7 +866,7 @@ fn is_shm_available(c: &impl Connection) -> bool {
     matches!((attach.check(), detach.check()), (Ok(()), Ok(())))
 }
 
-/// Collect all visuals that use softbuffer's pixel format
+/// Collect all visuals that use softbutter's pixel format
 fn supported_visuals(c: &impl Connection) -> HashSet<Visualid> {
     // Check that depth 24 uses 32 bits per pixels
     // HACK(notgull): Also support depth 32 for transparent visuals.
@@ -911,7 +911,7 @@ fn supported_visuals(c: &impl Connection) -> HashSet<Visualid> {
                                 || visual.class == VisualClass::DIRECT_COLOR
                         })
                         .filter(|visual| {
-                            // Colors must be laid out as softbuffer expects
+                            // Colors must be laid out as softbutter expects
                             expected_masks == (visual.red_mask, visual.green_mask, visual.blue_mask)
                         })
                         .map(|visual| visual.visual_id)
