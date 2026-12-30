@@ -250,8 +250,9 @@ cargo apk r --example winit_multithread_android
 
 ## MSRV Policy
 
-This crate's Minimum Supported Rust Version (MSRV) is **1.86**. Changes to
-the MSRV will be accompanied by a minor version bump.
+This crate's Minimum Supported Rust Version (MSRV) is **1.88**, which its latest dependencies need. It
+doesn't follow Debian or any other distribution: it goes up when Softbutter or its dependencies need a
+newer Rust, along with a minor version bump.
 
 Orbital is not covered by this, as it requires a Rust nightly toolchain to compile.
 

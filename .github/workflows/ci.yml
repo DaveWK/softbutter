@@ -70,7 +70,7 @@ jobs:
     - uses: actions/checkout@v6
     - uses: hecrj/setup-rust-action@v2
       with:
-        rust-version: '1.86.0'
+        rust-version: '1.88.0'
         targets: ${{ matrix.target }}
 
     - name: Use minimal dependency versions

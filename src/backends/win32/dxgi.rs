@@ -284,9 +284,9 @@ impl Presenter {
         // A 2D texture's depth pitch spans all of its rows.
         let byte_stride = mapped.RowPitch as usize;
         let fits = byte_stride >= frame.width.get() as usize * 4
-            && byte_stride % 4 == 0
+            && byte_stride.is_multiple_of(4)
             && mapped.DepthPitch as usize >= byte_stride * frame.height.get() as usize
-            && mapped.pData as usize % mem::align_of::<Pixel>() == 0;
+            && (mapped.pData as usize).is_multiple_of(mem::align_of::<Pixel>());
         match (
             NonNull::new(mapped.pData.cast()),
             NonZeroU32::new(mapped.RowPitch),

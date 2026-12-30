@@ -218,13 +218,10 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
         Ok(image_data
             .data()
             .0
-            .chunks_exact(4)
-            .map(|chunk| Pixel {
-                r: chunk[0],
-                g: chunk[1],
-                b: chunk[2],
-                a: 0,
-            })
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, _]| Pixel { r, g, b, a: 0 })
             .collect())
     }
 }

@@ -3,7 +3,7 @@
 This is the first version of Softbutter, a fork of softbuffer. The versions up to 0.4.8 below are softbuffer's.
 
 - **Breaking:** Renamed the crate from `softbuffer` to `softbutter`.
-- Bump MSRV to Rust 1.86.
+- Bump MSRV to Rust 1.88. It no longer follows Debian.
 - Update to `windows-sys` 0.101, `x11rb` 0.14, `drm` 0.15 and `libredox` 0.2.
 - On macOS, tag the buffer as sRGB instead of device RGB, so colours are matched to the display instead of being oversaturated on wide-gamut screens.
 - Added `AlphaMode` to allow configuring transparency and zero-copy on Web. Set it with `Surface::configure`.
