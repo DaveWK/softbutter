@@ -11,3 +11,9 @@ test = false
 
 [dependencies]
 r-efi = "=7.2.0"
+raw-window-handle = "0.6"
+softbutter = { path = "../.." }
+
+[profile.release]
+# Softbutter pads rows and checks its buffers more when this is on.
+debug-assertions = true
