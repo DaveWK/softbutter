@@ -116,3 +116,13 @@ fn abandoning_a_frame_and_resizing_invalidate_history() {
         assert_eq!(surface.fetch().unwrap(), [resized; 15]);
     });
 }
+
+/// The upload from shared memory is only tested if the memory really is shared.
+#[cfg(target_feature = "atomics")]
+#[wasm_bindgen_test]
+fn memory_is_shared() {
+    let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    assert!(memory
+        .buffer()
+        .is_instance_of::<js_sys::SharedArrayBuffer>());
+}

@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -116,8 +117,9 @@ jobs:
           - { target: aarch64-apple-darwin,     os: macos-latest,    }
           - { target: wasm32-unknown-unknown,   os: macos-latest,   }
         include:
+          # Atomics alone don't make the memory shared, which is what the canvas upload has to handle.
           - rust_version: nightly
-            platform: { target: wasm32-unknown-unknown, os: macos-latest, options: "-Zbuild-std=panic_abort,std", rustflags: "-Ctarget-feature=+atomics,+bulk-memory" }
+            platform: { target: wasm32-unknown-unknown, os: macos-latest, options: "-Zbuild-std=panic_abort,std", rustflags: "-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--shared-memory -Clink-arg=--import-memory -Clink-arg=--max-memory=1073741824 -Clink-arg=--export=__heap_base -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" }
           # Mac Catalyst is only Tier 2 since Rust 1.81
           - rust_version: 'nightly'
             platform: { target: aarch64-apple-ios-macabi, os: macos-latest }
