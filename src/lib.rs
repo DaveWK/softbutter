@@ -12,6 +12,7 @@ mod backends;
 mod error;
 mod format;
 mod pixel;
+mod rect;
 mod util;
 
 use std::cell::Cell;
@@ -27,6 +28,7 @@ use self::error::InitError;
 pub use self::error::SoftBufferError;
 pub use self::format::PixelFormat;
 pub use self::pixel::Pixel;
+pub use self::rect::Rect;
 
 /// An instance of this struct contains the platform-specific data that must be managed in order to
 /// write to a window on that platform.
@@ -57,19 +59,6 @@ impl<D: HasDisplayHandle> Context<D> {
             Err(InitError::Failure(f)) => Err(f),
         }
     }
-}
-
-/// A rectangular region of the buffer coordinate space.
-#[derive(Clone, Copy, Debug)]
-pub struct Rect {
-    /// x coordinate of top left corner
-    pub x: u32,
-    /// y coordinate of top left corner
-    pub y: u32,
-    /// width
-    pub width: NonZeroU32,
-    /// height
-    pub height: NonZeroU32,
 }
 
 /// A surface for drawing to a window with software buffers.

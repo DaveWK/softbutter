@@ -1,0 +1,13 @@
+[package]
+name = "softbutter-gop-test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "softbutter-gop-test"
+path = "guest.rs"
+test = false
+
+[dependencies]
+r-efi = "=7.2.0"

@@ -223,6 +223,25 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-server-runner \
 
 Open the printed link in a browser.
 
+## Test pixel layout and clipping under UEFI
+
+The QEMU smoke test boots an x86-64 UEFI application under OVMF. It uses
+Softbutter’s `Pixel` and rectangle clipping code to draw through the Graphics
+Output Protocol (GOP), then reads back 35 pixels after each of three updates.
+This covers padded rows, partial damage and fully clipped damage. Softbutter
+still has no UEFI window backend.
+
+On Fedora, install `qemu-system-x86-core` and `edk2-ovmf`, then run
+
+```sh
+rustup target add x86_64-unknown-uefi
+bash tests/uefi/run.sh
+```
+
+Set `OVMF_BIOS` if the combined OVMF firmware image is installed elsewhere.
+Success prints `SOFTBUTTER_GOP_PASS 105 RGB comparisons` and returns zero.
+The guest uses QEMU-specific debug ports and is intended only for emulation.
+
 ## Test on Android
 
 To run the Android-specific example on an Android phone:
