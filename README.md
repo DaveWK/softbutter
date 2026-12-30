@@ -52,13 +52,16 @@ some copying is inherently necessary (though when possible, it is done in hardwa
 
 | Platform | Change | From |
 | -------- | ------ | ---- |
+| All      | A buffer's age is unknown again after a frame that was abandoned or not presented. | Softbutter |
 | Wayland  | A window that is covered no longer blocks the program's other windows. | Softbutter |
 | Wayland  | Rows with padding fit in the shared memory in debug builds. | Softbutter |
 | Wayland  | Returns an error when the shared memory can't grow, instead of writing out of bounds. | [#387](https://github.com/rust-windowing/softbuffer/pull/387) by huangrui |
+| X11      | Frames are sent at once instead of when something else is, and frames too large for one request are split. | Softbutter |
 | Windows  | Presents whole frames through a DXGI swap chain, without tearing. Uses GDI where that isn't available. | [#381](https://github.com/rust-windowing/softbuffer/pull/381) by Tomás Romero |
 | Windows  | With GDI, repaints what Windows discarded, such as after restoring a minimized window. | [#375](https://github.com/rust-windowing/softbuffer/pull/375) by bigtree108-dmytro |
 | macOS    | Presents an `IOSurface` without copying it. | [#329](https://github.com/rust-windowing/softbuffer/pull/329) by Mads Marquart, [#389](https://github.com/rust-windowing/softbuffer/pull/389) by thelazylama |
 | macOS    | Colors are sRGB instead of the display's own color space. | [DioxusLabs/softbuffer](https://github.com/DioxusLabs/softbuffer/commit/3565549a1a7a8a3b896bba93b3b2f6916e2c9225) by Nico Burns |
+| DRM/KMS  | Follows the row length that the driver chose, and releases framebuffers that are no longer shown. | Softbutter |
 
 The commits keep their authors.
 
@@ -66,10 +69,9 @@ The commits keep their authors.
 
 Softbutter supports many platforms, some to a higher degree than others. This is codified with a "tier" system. Tier 1 platforms can be thought of as "tested and guaranteed to work", tier 2 as "will likely work", and tier 3 as "builds in CI".
 
-The tiers are softbuffer's. Softbutter has been exercised in windows on Wayland, X11 and Windows.
-WebAssembly tests exercise canvas rendering in a browser and in a dedicated worker.
-The review also checked compilation for macOS, iOS, Android, Redox, FreeBSD, NetBSD
-and DRM/KMS. Those checks do not establish runtime support.
+The tiers are softbuffer's. Softbutter was tested in windows on Wayland, X11 and Windows, and on the
+web in Firefox and Chrome. **On macOS it compiles, but nobody has run it yet.** The same goes for iOS,
+Android, Redox, FreeBSD, NetBSD and DRM/KMS.
 
 The current status is as follows (based on the list of platforms exposed by [`raw-window-handle`](https://crates.io/crates/raw-window-handle)):
 

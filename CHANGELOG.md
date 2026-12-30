@@ -1,4 +1,4 @@
-# Unreleased
+# 0.5.0
 
 This is the first version of Softbutter, a fork of softbuffer. The versions up to 0.4.8 below are softbuffer's.
 
@@ -12,8 +12,8 @@ This is the first version of Softbutter, a fork of softbuffer. The versions up t
 - Honor the KMS pitch and release old framebuffers after scanout changes. The legacy KMS path supports opaque and ignored alpha.
 - Avoid posting abandoned frames on Android and preserve canvas alpha on Web.
 - Restore selected GDI objects on resize and report drawing failures.
-- Return errors on shared memory failures and when all Apple buffers are busy.
-- Added `Surface::supports_alpha_mode` for querying supported alpha modes.
+- Return errors when shared memory or an `IOSurface` can't be allocated or locked, instead of panicking.
+- Added `Surface::supports_alpha_mode` for querying supported alpha modes, and the error `SoftBufferError::UnsupportedAlphaMode`.
 - Added `PixelFormat` enum.
 - Added `Buffer::pixels()` for accessing the buffer's pixel data.
 - Added `Buffer::pixel_rows()` for iterating over rows of the buffer data.
