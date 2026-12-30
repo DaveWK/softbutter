@@ -80,7 +80,7 @@ impl<D: ?Sized> Drop for WaylandDisplayImpl<D> {
 #[derive(Debug)]
 pub struct WaylandImpl<D: ?Sized, W> {
     surface: wl_surface::WlSurface,
-    buffers: Option<(WaylandBuffer, WaylandBuffer)>,
+    buffers: Vec<WaylandBuffer>,
     size: Option<(NonZeroI32, NonZeroI32)>,
 
     /// The pointer to the window object.
@@ -122,7 +122,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
         Ok(Self {
             display: display.clone(),
             surface,
-            buffers: Default::default(),
+            buffers: Vec::new(),
             size: None,
             window_handle: window,
         })
@@ -174,56 +174,29 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             .size
             .expect("Must set size of surface before calling `next_buffer()`");
 
-        if let Some((_front, back)) = &mut self.buffers {
-            // Block if back buffer not released yet
-            if !back.released() {
-                let mut event_queue = self
-                    .display
-                    .event_queue
-                    .lock()
-                    .unwrap_or_else(|x| x.into_inner());
-                while !back.released() {
-                    event_queue.blocking_dispatch(&mut State).map_err(|err| {
-                        SoftBufferError::PlatformError(
-                            Some("Wayland dispatch failure".to_string()),
-                            Some(Box::new(err)),
-                        )
-                    })?;
-                }
-            }
+        // Winit (or another owner of the display) reads the Wayland socket. Handle the releases that
+        // it queued before choosing a buffer, without waiting for a certain buffer or holding the
+        // lock of the shared queue across a read.
+        self.display
+            .event_queue
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .dispatch_pending(&mut State)
+            .swbuf_err("Failed to dispatch Wayland buffer releases")?;
 
-            // Resize if buffer isn't large enough.
-            back.configure(width.get(), height.get(), format)?;
-        } else {
-            // Allocate front and back buffer
-            self.buffers = Some((
-                WaylandBuffer::new(
-                    &self.display.shm,
-                    width.get(),
-                    height.get(),
-                    format,
-                    &self.display.qh,
-                )?,
-                WaylandBuffer::new(
-                    &self.display.shm,
-                    width.get(),
-                    height.get(),
-                    format,
-                    &self.display.qh,
-                )?,
-            ));
-        };
+        let (width, height) = (width.get(), height.get());
+        let display = &self.display;
+        let back = acquire_buffer(&mut self.buffers, WaylandBuffer::released, || {
+            WaylandBuffer::new(&display.shm, width, height, format, &display.qh)
+        })?;
+        back.configure(width, height, format)?;
+        // A buffer that is dropped instead of presented may hold a part of a frame.
+        let age = std::mem::take(&mut back.age);
 
-        let (front, back) = self.buffers.as_mut().unwrap();
-
-        let width = back.width;
-        let height = back.height;
-        let age = back.age;
         Ok(BufferImpl {
             event_queue: &self.display.event_queue,
             surface: &self.surface,
-            front,
-            back,
+            buffers: &mut self.buffers,
             width,
             height,
             age,
@@ -231,12 +204,49 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
     }
 }
 
+/// The usual two buffers, and a spare one. A compositor can keep the buffer of a covered window
+/// and release newer ones first.
+const MAX_BUFFERS: usize = 3;
+
+/// Moves a released buffer to the end, or creates one if the compositor holds them all.
+///
+/// The buffers are ordered from the oldest to the one that is drawn into.
+fn acquire_buffer<T, E>(
+    buffers: &mut Vec<T>,
+    released: impl Fn(&T) -> bool,
+    create: impl FnOnce() -> Result<T, E>,
+) -> Result<&mut T, E> {
+    if let Some(index) = buffers.iter().position(released) {
+        buffers[index..].rotate_left(1);
+    } else {
+        let buffer = create()?;
+        if buffers.len() == MAX_BUFFERS {
+            // `wl_surface.attach` allows destroying a `wl_buffer` before its release if its storage
+            // isn't changed or used again. Each buffer has its own file and mapping.
+            buffers.remove(0);
+        }
+        buffers.push(buffer);
+    }
+    Ok(buffers.last_mut().unwrap())
+}
+
+/// The age of a buffer once another one is presented.
+///
+/// Zero means unknown contents, which includes frames that are too old to count.
+fn next_age(age: u8) -> u8 {
+    if age == 0 {
+        0
+    } else {
+        age.wrapping_add(1)
+    }
+}
+
 #[derive(Debug)]
 pub struct BufferImpl<'surface> {
     event_queue: &'surface Mutex<EventQueue<State>>,
     surface: &'surface wl_surface::WlSurface,
-    front: &'surface mut WaylandBuffer,
-    back: &'surface mut WaylandBuffer,
+    /// The one to draw into is last.
+    buffers: &'surface mut Vec<WaylandBuffer>,
     width: i32,
     height: i32,
     age: u8,
@@ -257,7 +267,7 @@ impl BufferInterface for BufferImpl<'_> {
 
     #[inline]
     fn pixels_mut(&mut self) -> &mut [Pixel] {
-        self.back.mapped_mut()
+        self.buffers.last_mut().unwrap().mapped_mut()
     }
 
     fn age(&self) -> u8 {
@@ -271,15 +281,13 @@ impl BufferInterface for BufferImpl<'_> {
             .unwrap_or_else(|x| x.into_inner())
             .dispatch_pending(&mut State);
 
-        // Swap front and back buffer
-        std::mem::swap(self.front, self.back);
-
-        self.front.age = 1;
-        if self.back.age != 0 {
-            self.back.age += 1;
+        let (front, older) = self.buffers.split_last_mut().unwrap();
+        front.age = 1;
+        for buffer in older {
+            buffer.age = next_age(buffer.age);
         }
 
-        self.front.attach(self.surface);
+        front.attach(self.surface);
 
         // Like Mesa's EGL/WSI implementation, we damage the whole buffer with `i32::MAX` if
         // the compositor doesn't support `damage_buffer`.
@@ -335,5 +343,72 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
         _: &Connection,
         _: &QueueHandle<State>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::convert::Infallible;
+
+    fn acquire<T>(
+        buffers: &mut Vec<T>,
+        released: impl Fn(&T) -> bool,
+        create: impl FnOnce() -> T,
+    ) -> &mut T {
+        acquire_buffer(buffers, released, || Ok::<_, Infallible>(create())).unwrap()
+    }
+
+    #[test]
+    fn a_covered_surface_can_reuse_a_newer_buffer() {
+        let mut buffers = vec![1, 2];
+        let unneeded = || panic!("unnecessary allocation");
+        assert_eq!(*acquire(&mut buffers, |&id| id == 2, unneeded), 2);
+        assert_eq!(*acquire(&mut buffers, |&id| id == 1, unneeded), 1);
+        assert_eq!(buffers, [2, 1]);
+    }
+
+    #[test]
+    fn a_retained_buffer_does_not_force_repeated_allocations() {
+        let mut buffers = Vec::new();
+        for id in 1..=3 {
+            assert_eq!(*acquire(&mut buffers, |_| false, || id), id);
+        }
+        for i in 0..512 {
+            let released = 2 + (i % 2);
+            let next = acquire(&mut buffers, |&id| id == released, || panic!("grew pool"));
+            assert_eq!(*next, released);
+        }
+        assert_eq!(buffers, [1, 2, 3]);
+    }
+
+    #[test]
+    fn exhaustion_retires_the_oldest_storage_without_writing_to_it() {
+        let held = Arc::new(1);
+        let mut buffers = vec![held.clone(), Arc::new(2), Arc::new(3)];
+        let fresh = acquire(&mut buffers, |_| false, || Arc::new(4));
+        assert_eq!(**fresh, 4);
+        assert_eq!(buffers.len(), 3);
+        assert_eq!(Arc::strong_count(&held), 1);
+        assert_eq!(*held, 1);
+        assert_eq!(*buffers[0], 2);
+    }
+
+    #[test]
+    fn a_failed_allocation_keeps_the_buffers() {
+        let mut buffers = vec![1, 2, 3];
+        assert_eq!(
+            acquire_buffer(&mut buffers, |_| false, || Err("full")),
+            Err("full")
+        );
+        assert_eq!(buffers, [1, 2, 3]);
+    }
+
+    #[test]
+    fn age_overflow_requires_a_full_repaint_until_presented_again() {
+        assert_eq!(next_age(1), 2);
+        assert_eq!(next_age(254), 255);
+        assert_eq!(next_age(255), 0);
+        assert_eq!(next_age(0), 0);
     }
 }

@@ -184,6 +184,7 @@ impl WaylandBuffer {
             self.width = width;
             self.height = height;
             self.format = format;
+            self.age = 0;
         }
 
         Ok(())

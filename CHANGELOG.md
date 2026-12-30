@@ -22,6 +22,7 @@
 - Fixed the Wayland backend ignoring errors from growing its shared memory file, which could lead to out-of-bounds writes. Sizes whose shared memory pool is too large to send to the compositor are now rejected with `SoftBufferError::SizeOutOfRange`.
 - Fixed tearing on Windows by presenting through a DXGI flip model swap chain where available.
 - On Windows, fix `present_with_damage` leaving the parts of the window that the system invalidated unpainted, for example after restoring the window from minimized.
+- On Wayland, no longer block when the compositor keeps the buffer of a covered window, which stopped the program's other windows too.
 
 # 0.4.8
 
