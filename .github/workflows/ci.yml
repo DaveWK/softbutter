@@ -25,6 +25,7 @@ jobs:
       run: |
         cargo +stable fmt --all -- --check
         cargo +stable fmt --manifest-path tests/uefi/Cargo.toml -- --check
+        cargo +stable fmt --manifest-path examples/uefi/Cargo.toml -- --check
     - uses: taiki-e/install-action@v2
       with:
         tool: typos-cli
@@ -48,6 +49,11 @@ jobs:
 
         # Orbital (doesn't follow MSRV)
         # - target: x86_64-unknown-redox
+
+        # UEFI
+        - target: x86_64-unknown-uefi
+        - target: i686-unknown-uefi
+        - target: aarch64-unknown-uefi
 
         # Wayland, KMS/DRM, X11
         - target: i686-unknown-linux-gnu
@@ -240,12 +246,22 @@ jobs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         wsl.exe -d Fedora -u root --cd /root --exec bash .github/scripts/setup-fedora.sh ${{ matrix.rust }}
 
+    - name: Lint the UEFI backend, its test and the example
+      if: matrix.rust == 'stable'
+      shell: pwsh
+      run: |
+        # The examples and benchmarks of the main package need crates that don't support UEFI.
+        foreach ($manifest in 'Cargo.toml', 'tests/uefi/Cargo.toml', 'examples/uefi/Cargo.toml') {
+          wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_TARGET_DIR=/root/target cargo clippy --manifest-path $manifest --target x86_64-unknown-uefi --release -- -Dwarnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+        wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_TARGET_DIR=/root/target RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --document-private-items --target x86_64-unknown-uefi
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
     - name: Boot the UEFI graphics test in QEMU
       if: matrix.rust == 'stable'
       shell: pwsh
       run: |
-        wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_TARGET_DIR=/root/target cargo clippy --manifest-path tests/uefi/Cargo.toml --target x86_64-unknown-uefi --release -- -Dwarnings
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
         wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin bash tests/uefi/run.sh
 
     - name: Run Linux and virtual display tests
