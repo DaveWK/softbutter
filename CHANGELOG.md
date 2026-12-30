@@ -19,6 +19,7 @@
 - **Breaking:** Removed `SurfaceExtWeb` and the associated `NoDisplayHandle` and `NoWindowHandle` helpers. Use `RawWindowHandle::WebCanvas` or `RawWindowHandle::WebOffscreenCanvas` instead.
 - Fixed `present_with_damage` with bounds out of range on Windows, Web and X11.
 - Fixed the Wayland backend ignoring errors from growing its shared memory file, which could lead to out-of-bounds writes. Sizes whose shared memory pool is too large to send to the compositor are now rejected with `SoftBufferError::SizeOutOfRange`.
+- Fixed tearing on Windows by presenting through a DXGI flip model swap chain where available.
 
 # 0.4.8
 
