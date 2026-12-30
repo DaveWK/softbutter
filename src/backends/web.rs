@@ -2,7 +2,7 @@
 
 #![allow(clippy::uninlined_format_args)]
 
-use js_sys::Object;
+use js_sys::{Object, Reflect};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::ImageData;
@@ -12,6 +12,7 @@ use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 use crate::backend_interface::*;
 use crate::error::{InitError, SwResultExt};
 use crate::{util, AlphaMode, Pixel, Rect, SoftBufferError};
+use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
@@ -213,12 +214,20 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
             .size
             .expect("Must set size of surface before calling `fetch()`");
 
+        // The size of the canvas doesn't matter, pixels outside of it are transparent.
         let image_data = self
             .canvas
             .get_image_data(0., 0., width.get().into(), height.get().into())
-            .ok()
-            // TODO: Can also error if width or height are 0.
-            .swbuf_err("`Canvas` contains pixels from a different origin")?;
+            .map_err(|error| {
+                let message = match JsError::new(&error) {
+                    JsError { name, .. } if name == "SecurityError" => {
+                        "`Canvas` contains pixels from a different origin".to_string()
+                    }
+                    // The size is too large for the browser, or there isn't enough memory.
+                    error => format!("Failed to read {width}x{height} pixels of `Canvas`: {error}"),
+                };
+                SoftBufferError::PlatformError(Some(message), None)
+            })?;
 
         Ok(image_data
             .data()
@@ -228,6 +237,30 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for WebImpl
             .iter()
             .map(|&[r, g, b, a]| Pixel { r, g, b, a })
             .collect())
+    }
+}
+
+/// The name and message of a JavaScript exception.
+struct JsError {
+    name: String,
+    message: String,
+}
+
+impl JsError {
+    fn new(error: &JsValue) -> Self {
+        let get = |key: &str| Reflect::get(error, &key.into()).ok()?.as_string();
+        Self {
+            name: get("name").unwrap_or_else(|| "Error".to_string()),
+            message: get("message")
+                .or_else(|| error.as_string())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl fmt::Display for JsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name, self.message)
     }
 }
 

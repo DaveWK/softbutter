@@ -11,6 +11,7 @@ This is the first version of Softbutter, a fork of softbuffer. The versions up t
 - Flush X11 frames, bound wire requests and fix wide allocations and per-frame SHM tracking.
 - Honor the KMS pitch and release old framebuffers after scanout changes. The legacy KMS path supports opaque and ignored alpha.
 - Avoid posting abandoned frames on Android and preserve canvas alpha on Web.
+- On Web, `Surface::fetch` names the actual error, for example a canvas that is too large to read, instead of always blaming a different origin.
 - Restore selected GDI objects on resize and report drawing failures.
 - Return errors when shared memory or an `IOSurface` can't be allocated or locked, instead of panicking.
 - Added `Surface::supports_alpha_mode` for querying supported alpha modes, and the error `SoftBufferError::UnsupportedAlphaMode`.

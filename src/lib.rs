@@ -190,7 +190,8 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Surface<D, W> {
     /// - On X11, the window must be visible.
     /// - On Android, AppKit, DRM/KMS, Redox, UIKit, Wayland and Windows, this is unimplemented.
     /// - On Web, this will fail if the content was supplied by
-    ///   a different origin depending on the sites CORS rules.
+    ///   a different origin depending on the sites CORS rules, or if the
+    ///   canvas is too large for the browser to read.
     /// - On UEFI, the parts of the surface that are outside of the screen are black.
     pub fn fetch(&mut self) -> Result<Vec<Pixel>, SoftBufferError> {
         self.surface_impl.fetch()
