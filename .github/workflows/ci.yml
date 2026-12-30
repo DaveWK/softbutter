@@ -5,18 +5,25 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   fmt:
     name: Tidy Code
     runs-on: macos-latest
     steps:
     - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
     - uses: hecrj/setup-rust-action@v2
       with:
         rust-version: stable
         components: rustfmt
     - name: Check Formatting
-      run: cargo +stable fmt --all -- --check
+      run: |
+        cargo +stable fmt --all -- --check
+        cargo +stable fmt --manifest-path tests/uefi/Cargo.toml -- --check
     - uses: taiki-e/install-action@v2
       with:
         tool: typos-cli
@@ -66,6 +73,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
     - uses: hecrj/setup-rust-action@v2
       with:
         rust-version: '1.88.0'
@@ -96,9 +105,9 @@ jobs:
           - { target: i686-pc-windows-msvc,     os: windows-latest,  }
           # TODO: wait for https://github.com/microsoft/windows-rs/issues/2614#issuecomment-1684152597
           #       to be resolved before re-enabling these
-          # - { target: x86_64-pc-windows-gnu,    os: windows-latest, host: -x86_64-pc-windows-gnu }
-          # - { target: i686-pc-windows-gnu,      os: windows-latest, host: -i686-pc-windows-gnu }
-          # Cross-build Linux even without an optional Fedora runner.
+          # - { target: x86_64-pc-windows-gnu,    os: windows-latest }
+          # - { target: i686-pc-windows-gnu,      os: windows-latest }
+          # Cross-build Linux separately from the runtime tests below.
           - { target: i686-unknown-linux-gnu, os: macos-latest }
           - { target: x86_64-unknown-linux-gnu, os: macos-latest, features: "kms" }
           - { target: x86_64-unknown-redox,     os: macos-latest,   }
@@ -117,9 +126,6 @@ jobs:
       RUST_BACKTRACE: 1
       CARGO_INCREMENTAL: 0
       RUSTFLAGS: "-C debuginfo=0 --deny warnings ${{ matrix.platform.rustflags }}"
-      OPTIONS: ${{ matrix.platform.options }}
-      FEATURES: ${{ format(',{0}', matrix.platform.features ) }}
-      CMD: ${{ matrix.platform.cmd }}
       RUSTDOCFLAGS: -Dwarnings
       # Use `wasm-bindgen-cli` tooling when running wasm-bindgen tests.
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
@@ -127,23 +133,25 @@ jobs:
     runs-on: ${{ matrix.platform.os }}
     steps:
     - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
 
     - uses: hecrj/setup-rust-action@v2
       with:
-        rust-version: ${{ matrix.rust_version }}${{ matrix.platform.host }}
+        rust-version: ${{ matrix.rust_version }}
         targets: ${{ matrix.platform.target }}
         components: clippy, rust-src
 
     - name: Build crate
       shell: bash
-      run: cargo $CMD build --verbose --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES
+      run: cargo build --verbose --target ${{ matrix.platform.target }} ${{ matrix.platform.options }} ${{ matrix.platform.features && '--features' }} ${{ matrix.platform.features }}
 
     - name: Run native tests
       shell: bash
       if: >
         contains(matrix.platform.target, 'windows') ||
         contains(matrix.platform.target, 'darwin')
-      run: cargo $CMD test --verbose --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES
+      run: cargo test --verbose --target ${{ matrix.platform.target }}
 
     - name: Match the test runner to the resolved wasm-bindgen version
       if: matrix.platform.target == 'wasm32-unknown-unknown'
@@ -164,13 +172,13 @@ jobs:
       if: matrix.platform.target == 'wasm32-unknown-unknown'
       shell: bash
       run: |
-        GECKODRIVER="$GECKOWEBDRIVER/geckodriver" cargo test --locked --target wasm32-unknown-unknown $OPTIONS
+        GECKODRIVER="$GECKOWEBDRIVER/geckodriver" cargo test --locked --target wasm32-unknown-unknown ${{ matrix.platform.options }}
 
     - name: Run canvas and worker tests in Chrome
       if: matrix.platform.target == 'wasm32-unknown-unknown'
       shell: bash
       run: |
-        CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked --target wasm32-unknown-unknown $OPTIONS --test web --test web_worker
+        CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked --target wasm32-unknown-unknown ${{ matrix.platform.options }} --test web --test web_worker
 
     - name: Lint with clippy
       shell: bash
@@ -181,7 +189,7 @@ jobs:
         !contains(matrix.platform.target, 'redox') &&
         !contains(matrix.platform.target, 'freebsd') &&
         !contains(matrix.platform.target, 'netbsd')
-      run: cargo clippy --all-targets --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES -- -Dwarnings
+      run: cargo clippy --all-targets --target ${{ matrix.platform.target }} -- -Dwarnings
 
     - name: Lint with rustdoc
       shell: bash
@@ -192,56 +200,52 @@ jobs:
         !contains(matrix.platform.target, 'redox') &&
         !contains(matrix.platform.target, 'freebsd') &&
         !contains(matrix.platform.target, 'netbsd')
-      run: cargo doc --no-deps --target ${{ matrix.platform.target }} $OPTIONS --features $FEATURES --document-private-items
+      run: cargo doc --no-deps --target ${{ matrix.platform.target }} --document-private-items
 
-  # Use a disposable Fedora x86_64 runner with Rust, Wayland development
-  # headers, Weston, Xvfb, xvfb-run and xauth. Never schedule PRs here.
+  # Windows Server 2025 includes WSL 2. Each job uses its own Fedora filesystem.
   linux:
-    if: github.event_name == 'push' && vars.FEDORA_RUNNER != ''
+    name: Fedora Linux (${{ matrix.rust }})
     needs: fmt
-    runs-on: ${{ vars.FEDORA_RUNNER }}
+    runs-on: windows-2025
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         rust: [stable, nightly]
-        features: ['kms,x11,x11-dlopen,wayland,wayland-dlopen', 'x11,x11-dlopen', 'wayland,wayland-dlopen', 'kms,winit/default']
-    env:
-      FEATURES: ${{ matrix.features }}
-      RUSTDOCFLAGS: -Dwarnings
     steps:
     - uses: actions/checkout@v6
-    - uses: hecrj/setup-rust-action@v2
       with:
-        rust-version: ${{ matrix.rust }}
-        components: clippy
-    - name: Test Linux
+        persist-credentials: false
+
+    - name: Import Fedora 45 into WSL 2
+      shell: pwsh
       run: |
-        unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
-        cargo test --no-default-features --features "$FEATURES"
-        cargo test --no-default-features --features "$FEATURES" --example raytracing
-        cargo test --no-default-features --features "$FEATURES" --release --lib
-    - name: Test X11 with and without SHM
-      if: contains(matrix.features, 'x11')
+        # The image and SHA256 come from Microsoft's WSL DistributionInfo.json.
+        $image = Join-Path $env:RUNNER_TEMP 'fedora.tar.gz'
+        $url = 'https://download.fedoraproject.org/pub/fedora/linux/releases/45/Container/x86_64/images/Fedora-WSL-Base-45-1.4.x86_64.wsl'
+        curl.exe --fail --location --retry 3 --output $image $url
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if ((Get-FileHash $image -Algorithm SHA256).Hash -ne 'd20e476140d4cb121b85b1ad2b8fd6bf9fc2750140a7212ad4051ae3c6bd1e23') {
+          throw 'Fedora WSL image checksum mismatch'
+        }
+        wsl.exe --import Fedora "$env:RUNNER_TEMP\Fedora" $image --version 2
+
+    - name: Prepare Linux test environment
+      shell: pwsh
       run: |
-        unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
-        xvfb-run -a cargo test --no-default-features --features "$FEATURES" --test display -- --ignored --exact x11
-        SOFTBUTTER_TEST_WIRE=1 xvfb-run -a -s "-screen 0 1024x768x24 -extension MIT-SHM" cargo test --release --no-default-features --features "$FEATURES" --test display -- --ignored --exact x11
-    - name: Test Wayland
-      if: contains(matrix.features, 'wayland')
-      run: |
-        unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
-        export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/wayland.XXXXXXXX")"
-        export WAYLAND_DISPLAY=wayland-test
-        weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 &
-        server=$!
-        trap 'kill "$server"' EXIT
-        for i in {1..100}; do
-          if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
-          sleep 0.1
-        done
-        cargo test --no-default-features --features "$FEATURES" --test display -- --ignored --exact wayland
-    - name: Check Linux code and docs
+        # Stream the checked-out commit as a binary archive to preserve Unix modes and LF.
+        git -c core.autocrlf=false archive --format=tar HEAD | wsl.exe -d Fedora -u root --cd /root --exec tar -xf -
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        wsl.exe -d Fedora -u root --cd /root --exec bash .github/scripts/setup-fedora.sh ${{ matrix.rust }}
+
+    - name: Boot the UEFI graphics test in QEMU
       if: matrix.rust == 'stable'
+      shell: pwsh
       run: |
-        cargo clippy --all-targets --no-default-features --features "$FEATURES" -- -Dwarnings
-        cargo doc --no-deps --document-private-items --no-default-features --features "$FEATURES"
+        wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_TARGET_DIR=/root/target cargo clippy --manifest-path tests/uefi/Cargo.toml --target x86_64-unknown-uefi --release -- -Dwarnings
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        wsl.exe -d Fedora -u root --cd /root --exec env PATH=/root/.cargo/bin:/usr/bin:/bin bash tests/uefi/run.sh
+
+    - name: Run Linux and virtual display tests
+      shell: pwsh
+      run: wsl.exe -d Fedora -u root --cd /root --exec bash .github/scripts/linux.sh ${{ matrix.rust }}

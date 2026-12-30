@@ -219,9 +219,9 @@ separate paced benchmark with fixed dimensions and full versus small damage.
    connected output, uses a preferred mode without setting it, and accepts an
    arbitrary event batch as flip completion. Select a compatible active route
    and wait for the matching page flip before drawing again.
-6. **CI and coverage.** `.github/workflows/ci.yml:11,31,103–116,150–156` still
-   uses Ubuntu runners and apt, outside the project's supported build
-   environment. Move those jobs to permitted runners. Formatting runs twice
+6. **CI and coverage.** `.github/workflows/ci.yml:11,31,103–116,150–156` ties
+   Linux setup to apt. Use a disposable Fedora environment on GitHub-hosted
+   runners for Linux runtime checks. Formatting runs twice
    (19,24). The stable test command gets --lib for an obsolete Rust 1.83
    workaround (125–128). The Linux runtime filter (182–192) skips isolated
    backend jobs. No Linux test currently presents a window. Add isolated Wayland
@@ -313,11 +313,11 @@ Baseline review recorded at 2026-12-30T07:58:55Z.
   the documentation target. Animation computes each frame on demand, the photo
   converts once, and the raytracer uses a reusable rounded-up image, a bounding
   volume hierarchy, a Web-compatible clock and cursor grab fallback.
-- **CI.** Formatting runs once. Hosted jobs use Windows and macOS, including
-  cross-builds for Linux. The Linux runtime job requires a disposable Fedora
-  runner selected by the `FEDORA_RUNNER` variable on main pushes. Pull requests
-  do not dispatch to it. Without that setting, hosted CI lacks native Linux
-  tests. The workflow was parsed locally and has not run on the service.
+- **CI.** Pull requests and pushes to `main` use GitHub-hosted Windows and
+  macOS runners. Each Linux job imports a checksum-verified Fedora 45 image
+  into WSL 2 on Windows Server 2025. Weston and Xvfb provide isolated displays.
+  The stable job also boots a UEFI guest under QEMU. The workflow passed
+  actionlint locally. Provisioning and execution on GitHub remain unverified.
 
 ### Runtime verification
 
@@ -328,6 +328,8 @@ Baseline review recorded at 2026-12-30T07:58:55Z.
 | Native Windows x86_64 MSVC | 16 library tests passed on a private desktop, including DXGI and GDI window readback, minimization, restore, cross-thread submission, damage and bitmap lifetime. The noninteractive SSH session could not supply valid window readback. The temporary scheduled task was removed. Native Clippy passed and 22 doctests passed with one ignored. |
 | Raytracer | On Linux and Windows the accelerated and linear searches agreed on nearest hit distance for 4,096 seeded rays, including axis-parallel rays. |
 | WebAssembly | Three canvas tests and one dedicated-worker test passed in headless Firefox 162 and Chrome 159 on Linux, both with and without atomics. All 16 executions passed. The tests verify readback alpha, clipped and empty damage, abandoned frames, resize and OffscreenCanvas without a document. |
+| UEFI guest | QEMU and OVMF passed 105 GOP pixel comparisons using the shared pixel layout and clipping code. Changing one expected channel in a scratch copy failed at (5,3) on the second pass and produced a nonzero runner exit. This covers emulated firmware graphics only. There is no UEFI window backend. |
+| Fedora 45 CI script | The stable script passed locally for all four feature combinations. Xvfb passed both X11 paths with and without MIT-SHM, and headless Weston passed the Wayland tests. |
 
 A separate allocation counter repeated the 64×64 private XCB connection test.
 The observer saw RGB (10,20,30) after the first present, before a second
@@ -395,3 +397,4 @@ input-to-display latency.
 
 Branch verification recorded at 2026-12-30T08:18:19Z.
 Browser verification recorded at 2026-12-30T08:26:44Z.
+Fedora, browser and UEFI checks recorded at 2026-12-30T08:41:46Z.
